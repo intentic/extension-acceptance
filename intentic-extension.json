@@ -25,6 +25,9 @@
         ]
     },
     "contributes": {
+        "modelRoles": [
+            { "id": "acceptance-run", "label": "Acceptance runs", "explanation": "One session per story in an acceptance fan-out.", "icon": "list-check", "setup": "high" }
+        ],
         "views": [
             {
                 "id": "acceptance",

@@ -15,6 +15,9 @@ back. The agent drives a real browser; nothing here asserts against a mock.
 
 - Author and store stories, and keep them where a diff can review them.
 - Start a run against one or more target URLs, watch it, retry sessions that were refused, and show what it found.
+  Each session is the **Acceptance runs** job the manifest declares (`contributes.modelRoles`, `acceptance-run`,
+  suggested High), which the owner puts on a model setup in Sandbox ▸ Agent ▸ Models; the sandbox's own table held it
+  until 2026-11-26, under the same id.
 - Carry a rail badge when a completed failure or block is new, and stay quiet after that finding is acknowledged.
 
 ## Key files
