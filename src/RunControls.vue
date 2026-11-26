@@ -33,32 +33,30 @@ const spend = computed<string>(() => `${chosen} ${chosen === 1 ? `session` : `se
 </script>
 
 <template>
-    <!-- Only the control pill is sticky and interactive. -->
-    <div class="pointer-events-none sticky bottom-4 z-10 mt-4 flex justify-center">
-        <!-- Translucent with blur, since rows scroll under this: opaque would look like a moving hole, transparent would be unreadable. -->
-        <div
-            class="pointer-events-auto flex max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1 rounded-full border border-line bg-card/95 py-1.5 pl-4 pr-1.5 shadow-lg backdrop-blur"
-        >
-            <!-- Capped and truncating, the one part with no fixed length; the full text stays one hover away. -->
-            <span v-if="blocked" class="flex min-w-0 items-center gap-1.5 text-2xs text-warning" v-tooltip.top="blocked">
-                <Icon name="exclamation-triangle" class="shrink-0" />
-                <span class="max-w-72 truncate">{{ blocked }}</span>
-            </span>
-            <span v-else-if="chosen > 0" class="text-2xs text-muted">{{ spend }}</span>
+    <!-- The pill itself is the sticky box, centred at its own width (w-fit + mx-auto), so the row beside it stays clickable.
+         Translucent with blur, since rows scroll under this: opaque would look like a moving hole, transparent would be unreadable. -->
+    <div
+        class="sticky bottom-4 z-10 mx-auto mt-4 flex w-fit max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1 rounded-full border border-line bg-card/95 py-1.5 pl-4 pr-1.5 shadow-lg backdrop-blur"
+    >
+        <!-- Capped and truncating, the one part with no fixed length; the full text stays one hover away. -->
+        <span v-if="blocked" class="flex min-w-0 items-center gap-1.5 text-2xs text-warning" v-tooltip.top="blocked">
+            <Icon name="exclamation-triangle" class="shrink-0" />
+            <span class="max-w-72 truncate">{{ blocked }}</span>
+        </span>
+        <span v-else-if="chosen > 0" class="text-2xs text-muted">{{ spend }}</span>
 
-            <button v-if="narrowed" type="button" :class="ui.linkButton(`text-2xs text-muted hover:text-content`)" @click="emit(`clear`)">
-                Clear
-            </button>
+        <button v-if="narrowed" type="button" :class="ui.linkButton(`text-2xs text-muted hover:text-content`)" @click="emit(`clear`)">
+            Clear
+        </button>
 
-            <!-- The app's one run button: scope on the label, model behind the caret. -->
-            <AgentRunButton
-                :label="`Run ${narrowed ? storyCount(chosen) : `all ${storyCount(total)}`}`"
-                icon="play"
-                :picker="fixModel"
-                :disabled="!canRun"
-                hint="Every test session runs on this model: one session per story"
-                @run="emit(`submit`, fixModel.model.value as PickedModel)"
-            />
-        </div>
+        <!-- The app's one run button: scope on the label, model behind the caret. -->
+        <AgentRunButton
+            :label="`Run ${narrowed ? storyCount(chosen) : `all ${storyCount(total)}`}`"
+            icon="play"
+            :picker="fixModel"
+            :disabled="!canRun"
+            hint="Every test session runs on this model: one session per story"
+            @run="emit(`submit`, fixModel.model.value as PickedModel)"
+        />
     </div>
 </template>

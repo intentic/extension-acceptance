@@ -233,14 +233,13 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
 
 <template>
     <div class="flex flex-col gap-4">
-        <Card class="p-4">
-            <div class="flex flex-col gap-1">
-                <div v-for="address in addresses" :key="address.key" class="flex items-baseline gap-2 text-xs">
-                    <span class="font-mono text-muted">{{ address.key }}</span>
-                    <span class="truncate font-mono text-content">{{ address.url || `—` }}</span>
-                </div>
+        <Card class="flex flex-col gap-1 p-4">
+            <div v-for="address in addresses" :key="address.key" class="flex items-baseline gap-2 text-xs">
+                <span class="font-mono text-muted">{{ address.key }}</span>
+                <span class="truncate font-mono text-content">{{ address.url || `—` }}</span>
             </div>
-            <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+            <!-- mt-1 plus the card's gap-1 keeps the 8px that separated this line from the address list. -->
+            <div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
                 <span>{{ run.manifest.pick.agent }} · {{ run.manifest.pick.model }}</span>
                 <span>{{ timeAgo(run.manifest.createdAt) }}</span>
                 <span v-if="defects.length > 0" class="text-danger">{{ defects.length }} {{ defects.length === 1 ? `defect` : `defects` }}</span>

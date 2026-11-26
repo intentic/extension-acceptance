@@ -46,12 +46,12 @@ const start = async (): Promise<void> => {
     <button
         v-else-if="targets.terminalOf(repo) !== undefined"
         type="button"
-        :class="ui.linkButton(`gap-1.5 text-2xs text-muted hover:text-content hover:no-underline`)"
+        :class="ui.linkButton(`gap-1.5 font-mono text-2xs text-muted hover:text-content hover:no-underline`)"
         v-tooltip.bottom="`Open the terminal serving this: ${targets.terminalOf(repo)}`"
         @click="host().terminal.open(targets.terminalOf(repo) ?? ``)"
     >
         <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
-        <span class="font-mono">{{ targets.localUrl(repo) }}</span>
+        {{ targets.localUrl(repo) }}
         <Icon name="desktop" class="text-subtle" />
     </button>
 
@@ -59,12 +59,12 @@ const start = async (): Promise<void> => {
     <button
         v-else-if="targets.localUrl(repo) !== undefined"
         type="button"
-        :class="ui.linkButton(`gap-1.5 text-2xs text-muted hover:text-content hover:no-underline`)"
+        :class="ui.linkButton(`gap-1.5 font-mono text-2xs text-muted hover:text-content hover:no-underline`)"
         v-tooltip.bottom="`What this repository is serving`"
         @click="popover?.toggle($event)"
     >
         <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
-        <span class="font-mono">{{ targets.localUrl(repo) }}</span>
+        {{ targets.localUrl(repo) }}
         <Icon name="chevron-down" class="text-subtle" />
     </button>
 

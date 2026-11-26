@@ -358,12 +358,11 @@ const run = async (model: PickedModel): Promise<void> =>
                                 </span>
                                 <span class="skeleton h-2.5 w-14 shrink-0" />
                             </div>
-                            <!-- The composer's row, which waits with the list: its clash check needs the paths the list is still reading. -->
-                            <div class="px-4 py-2.5">
-                                <div class="flex min-h-11 items-center gap-3">
-                                    <span class="skeleton h-3.5 w-3.5 shrink-0" />
-                                    <span class="skeleton block h-3 w-72 max-w-full" />
-                                </div>
+                            <!-- The composer's row, which waits with the list: its clash check needs the paths the list is still reading.
+                                 `box-content` keeps the field's `min-h-11` off the padding, as StoryComposer's inner row does. -->
+                            <div class="box-content flex min-h-11 items-center gap-3 px-4 py-2.5">
+                                <span class="skeleton h-3.5 w-3.5 shrink-0" />
+                                <span class="skeleton block h-3 w-72 max-w-full" />
                             </div>
                         </div>
                     </SkeletonSnapshot>
