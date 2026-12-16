@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
     conversationIdOf,
     isShotPath,
+    isStarting,
     matchesStoryRevision,
     parseManifest,
     parseResult,
     reposOf,
     runIdAt,
     runManifestOf,
+    STARTING_MS,
     storyDir,
     storyStanding,
     type StorySnapshot,
@@ -183,6 +185,48 @@ describe(`parseManifest`, () => {
 
     it.each([`not json`, `null`, `{"stories":[]}`, `{"runId":"rabc"}`, `[]`])(`skips %s`, (text) => {
         expect(parseManifest(text)).toBeUndefined();
+    });
+
+    it(`reads back whether the run's sessions are still being opened, and only a literal true says so`, () => {
+        const manifest = runManifestOf({ runId: `rabc`, createdAt: 7, targets: {}, notes: {}, pick: { agent: `codex`, model: `gpt-5.6` }, stories: [story(`login`)] });
+        expect(parseManifest(JSON.stringify({ ...manifest, launching: true }))?.launching).toBe(true);
+        expect(parseManifest(JSON.stringify({ ...manifest, launching: `yes` }))).not.toHaveProperty(`launching`);
+    });
+});
+
+// Pins what holds Run back in every window: a manifest still being launched, not the window that pressed Run.
+describe(`isStarting`, () => {
+    const createdAt = 1_800_000_000_000;
+    const launching = {
+        ...runManifestOf({
+            runId: runIdAt(createdAt),
+            createdAt,
+            targets: {},
+            notes: {},
+            pick: { agent: `codex`, model: `gpt-5.6` },
+            stories: [story(`login`), story(`checkout`)],
+        }),
+        launching: true as const,
+    };
+    const [login, checkout] = launching.stories;
+
+    it(`is starting while the manifest says so and some story has no session yet`, () => {
+        expect(isStarting(launching, new Set([login?.conversationId ?? ``]), createdAt + 1000)).toBe(true);
+    });
+
+    it(`is not once every story has a session or a recorded refusal`, () => {
+        const sessions = new Set([login?.conversationId ?? ``]);
+        expect(isStarting({ ...launching, launchFailures: { checkout: `refused` } }, sessions, createdAt + 1000)).toBe(false);
+        expect(isStarting(launching, new Set([login?.conversationId ?? ``, checkout?.conversationId ?? ``]), createdAt + 1000)).toBe(false);
+    });
+
+    it(`stops holding Run back once a start cut off mid-fan-out has had its time`, () => {
+        expect(isStarting(launching, new Set(), createdAt + STARTING_MS + 1)).toBe(false);
+    });
+
+    it(`is never starting once the manifest's last write has dropped the mark`, () => {
+        const { launching: _done, ...settled } = launching;
+        expect(isStarting(settled, new Set(), createdAt + 1000)).toBe(false);
     });
 });
 

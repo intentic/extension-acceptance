@@ -83,7 +83,22 @@ export interface RunManifest {
     // A POST refused before a session registered; kept since roster absence alone can't distinguish never-launched from
     // finished-and-archived, and Retry resumes from these.
     readonly launchFailures: Readonly<Record<string, string>>;
+    // Set while the start that wrote this manifest is still opening its sessions, and dropped by the rewrite that ends
+    // it. On disk rather than in the window that pressed Run, so every window reads the run as starting, and holds its
+    // own Run back, for as long as it is.
+    readonly launching?: true;
 }
+
+// How long a manifest's `launching` is believed. A start cut off mid-fan-out (its tab closed) never rewrites it, and a
+// run must not hold Run back for good on that account; opening its sessions takes seconds, not minutes.
+export const STARTING_MS = 2 * 60_000;
+
+// Whether a run's sessions are still being opened at `now`: its manifest says so, recently enough to be true, and some
+// story has neither a session on the roster nor a refusal recorded yet.
+export const isStarting = (manifest: RunManifest, sessions: ReadonlySet<string>, now: number): boolean =>
+    manifest.launching === true &&
+    now - manifest.createdAt < STARTING_MS &&
+    manifest.stories.some((story) => !sessions.has(story.conversationId) && manifest.launchFailures[story.slug] === undefined);
 
 export const runManifestOf = (params: {
     readonly runId: string;
@@ -359,6 +374,7 @@ export const parseManifest = (text: string): RunManifest | undefined => {
             pick: pick.data,
             stories: complete,
             launchFailures,
+            ...(parsed[`launching`] === true ? { launching: true as const } : {}),
         };
     } catch {
         return undefined;

@@ -9,7 +9,7 @@ import { host } from "./host";
 // what's blocking it": scope is on the button label, model is its caret, and the line to the left is either the spend
 // or the blocker, never both.
 
-const { chosen, total, narrowed, blocked, canRun } = defineProps<{
+const { chosen, total, narrowed, blocked, canRun, starting } = defineProps<{
     // How many stories pressing Run will walk; resolved by the view, which owns the ticks.
     chosen: number;
     // How many there are, so the button can say "all 21" rather than a bare number.
@@ -19,6 +19,8 @@ const { chosen, total, narrowed, blocked, canRun } = defineProps<{
     // The first thing blocking a run in this scope, already worded; undefined when nothing is.
     blocked?: string | undefined;
     canRun: boolean;
+    // A run's sessions are still being opened, by this window or another; the button spins rather than offering a second.
+    starting: boolean;
 }>();
 const emit = defineEmits<{ submit: [PickedModel]; clear: [] }>();
 
@@ -54,6 +56,7 @@ const spend = computed<string>(() => `${chosen} ${chosen === 1 ? `session` : `se
             :label="`Run ${narrowed ? storyCount(chosen) : `all ${storyCount(total)}`}`"
             icon="play"
             :picker="fixModel"
+            :loading="starting"
             :disabled="!canRun"
             hint="Every test session runs on this model: one session per story"
             @run="emit(`submit`, fixModel.model.value as PickedModel)"

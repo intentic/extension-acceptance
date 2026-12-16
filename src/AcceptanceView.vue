@@ -28,7 +28,7 @@ import { newStoryMarkdown, type Story, targetKeyOf } from "./stories";
 import StoryComposer from "./StoryComposer.vue";
 import StoryRow from "./StoryRow.vue";
 import TargetChip from "./TargetChip.vue";
-import { launchFailureOf, type RunRow, useRuns } from "./useRuns";
+import { dismissStartFailure, launchFailureOf, type RunRow, startFailure, useRuns } from "./useRuns";
 import { useStories } from "./useStories";
 import { useTargets } from "./useTargets";
 
@@ -48,7 +48,7 @@ const {
     save,
     remove,
 } = useStories();
-const { runs, browsers, verdicts, error: runsError, isPending: runsLoading, start, retry, stop, useRunOutcomes } = useRuns();
+const { runs, browsers, verdicts, error: runsError, isPending: runsLoading, starting, start, retry, stop, useRunOutcomes } = useRuns();
 
 // Newest run naming a target wins; a read of what's already on disk (run manifests), not a stored preference, so
 // nothing new is written here.
@@ -83,7 +83,16 @@ const actionError = ref<string | undefined>(undefined);
 const openRun = computed<RunRow | undefined>(() => runs.value.find((run) => run.manifest.runId === openRunId.value));
 const outcomes = useRunOutcomes(openRunId);
 
-const topError = computed(() => actionError.value ?? storiesError.value ?? targets.error.value ?? runsError.value ?? outcomes.error.value?.message);
+// A failed start is read from useRuns' module state, not this view's, so it is still here after leaving mid-start.
+const topError = computed(
+    () => actionError.value ?? startFailure.value ?? storiesError.value ?? targets.error.value ?? runsError.value ?? outcomes.error.value?.message,
+);
+// Only what a press here caused can be put away; a read that is failing says so until it stops failing.
+const dismissible = computed(() => actionError.value !== undefined || startFailure.value !== undefined);
+const dismissError = (): void => {
+    actionError.value = undefined;
+    dismissStartFailure();
+};
 
 // Opening the area clears the rail's unread badge immediately, rather than waiting for the next poll.
 onMounted(() => void markAcceptanceSeen());
@@ -135,7 +144,8 @@ const groups = computed<readonly Story[]>(() => {
 // Groups pointed at no address, the only reason a run can be refused (a different `blocked` than a story's verdict; see
 // tally).
 const blockedGroups = computed<readonly Story[]>(() => groups.value.filter((story) => targets.addressOf(story.repo, story.group) === undefined));
-const canRun = computed(() => chosen.value.length > 0 && blockedGroups.value.length === 0);
+// Not while a run is starting, here or in another window: each press is a fan-out of one session per story.
+const canRun = computed(() => chosen.value.length > 0 && blockedGroups.value.length === 0 && !starting.value);
 
 // Counted in problems, not blocked groups, so one stopped server blocking six groups reads as one remedy. Keyed by repo
 // when the server is down/starting, by group when the fix is an address; a repo serving something else is never "not
@@ -211,6 +221,9 @@ const skeletonTitles = [`w-56`, `w-72`, `w-44`];
 // a rate). Undefined for a run older than the scan, whose results were never read.
 const tally = (run: RunRow): { readonly label: string; readonly variant: StatusVariant } | undefined => {
     const known: Readonly<Record<string, Verdict>> | undefined = verdicts.value[run.manifest.runId];
+    if (run.starting) {
+        return { label: `starting`, variant: `info` };
+    }
     const notStarted = run.manifest.stories.filter(
         (story) => known?.[story.slug] === undefined && launchFailureOf(run, story.slug) !== undefined,
     ).length;
@@ -286,9 +299,11 @@ const toggle = (path: string): void => {
 };
 
 // The header already decided who, the ticks what; this adds the addresses. Story text is re-read by useRuns at launch,
-// so the manifest records the exact revision, including files beyond this list's prefetch.
-const run = async (model: PickedModel): Promise<void> =>
-    attempt(async () => {
+// so the manifest records the exact revision, including files beyond this list's prefetch. Not through `attempt`: a
+// failed start is kept by useRuns at module scope (startFailure), where this view, or the next to open, shows it.
+const run = async (model: PickedModel): Promise<void> => {
+    actionError.value = undefined;
+    try {
         openRunId.value = await start({
             stories: chosen.value,
             targets: Object.fromEntries(groups.value.map((story) => [targetKeyOf(story), targets.addressOf(story.repo, story.group) ?? ``])),
@@ -297,7 +312,10 @@ const run = async (model: PickedModel): Promise<void> =>
             pick: runPickOf(model),
             notes: notes.value,
         });
-    });
+    } catch {
+        // Already in startFailure; a press refused because a start was still going has nothing to report.
+    }
+};
 </script>
 
 <template>
@@ -310,7 +328,7 @@ const run = async (model: PickedModel): Promise<void> =>
             </template>
         </PageHeader>
 
-        <Notice v-if="topError" :of="noticeOf(topError)" class="mb-4" />
+        <Notice v-if="topError" :of="noticeOf(topError)" class="mb-4" :dismiss-label="dismissible ? `Dismiss` : ``" @dismiss="dismissError" />
 
         <!-- One run's report in place of the two lists; a back link, not a tab, since you're viewing a thing, not filtering a list. -->
         <template v-if="openRun">
@@ -445,7 +463,11 @@ const run = async (model: PickedModel): Promise<void> =>
                         class="group flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left hover:bg-overlay"
                         @click="openRunId = entry.row.manifest.runId"
                     >
-                        <Icon :name="entry.row.running ? `spinner` : `history`" :spin="entry.row.running" class="shrink-0 text-subtle" />
+                        <Icon
+                            :name="entry.row.running || entry.row.starting ? `spinner` : `history`"
+                            :spin="entry.row.running || entry.row.starting"
+                            class="shrink-0 text-subtle"
+                        />
                         <span class="min-w-0 flex-1">
                             <!-- Titles, not a count: "3 stories" makes every run look alike; titles are how you find the one you remember. -->
                             <span class="block truncate text-sm text-content/80 group-hover:text-content">
@@ -472,6 +494,7 @@ const run = async (model: PickedModel): Promise<void> =>
                 :narrowed="selected.size > 0"
                 :blocked="blockedNote"
                 :can-run="canRun"
+                :starting="starting"
                 @clear="selected = new Set()"
                 @submit="run"
             />

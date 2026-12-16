@@ -53,9 +53,12 @@ tested" is the honest evidence for offering the area.
   therefore retires the old verdict from the current stories list without changing the historical report.
 - Every selected story is read again when the run starts. The list deliberately prefetches only its first 200
   files, but that display bound never turns an unreadable or stale file into an agent prompt.
-- A run is discoverable before its sessions are launched. Fan-out refusals are recorded per story while the
-  successful sessions continue; Retry uses that run's saved story, address and testing notes rather than today's
-  workspace state.
+- A run is discoverable before its sessions are launched. Its manifest is written marked `launching` and listed at
+  once, so every window shows the run as starting and holds Run back until the last write drops the mark (or two
+  minutes pass, for a start whose tab closed halfway). The window that pressed Run also refuses a second start until
+  its own finishes, and keeps a failed start's reason after the view is left. Fan-out refusals are recorded per story
+  while the successful sessions continue; Retry uses that run's saved story, address and testing notes rather than
+  today's workspace state.
 - `result.json` is untrusted agent output. It becomes a verdict only when the complete shape is present and every
   authored criterion appears verbatim and in order. Report images are resolved only from a flat `shots/*.png`
   path inside that story's own run directory.
