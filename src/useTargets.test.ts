@@ -1,5 +1,5 @@
 import type { IntenticApi } from "@intentic/extension-api";
-import { type PanelSummary, PanelsListSchema } from "@intentic/sandbox-contract";
+import { type PanelSummary, PanelsListSchema } from "@intentic/sandbox-contract/schemas/panels";
 import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp, effectScope, nextTick, ref } from "vue";
@@ -16,11 +16,9 @@ const panel = (over: Partial<PanelSummary> & { repo: string }): PanelSummary => 
     running: false,
     healthy: false,
     servers: [],
-    deployConfig: false,
-    desiredState: false,
     directoryUi: false,
     monorepo: false,
-    vitest: false,
+    tests: false,
     userStories: true,
     docs: false,
     ...over,

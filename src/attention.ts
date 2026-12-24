@@ -1,4 +1,4 @@
-import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract";
+import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import type { IntenticApi, ViewBadge } from "@intentic/extension-api";
 import { sandboxLedger, sandboxPoll } from "@intentic/extension-api";
 import { host } from "./host";

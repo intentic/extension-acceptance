@@ -3,6 +3,7 @@ import type { PickedModel } from "@intentic/extension-api";
 import { AgentRunButton, ui, Icon, useAgentRunPick } from "@intentic/extension-ui";
 import { computed } from "vue";
 import { host } from "./host";
+import { AT_ONCE } from "./runs";
 
 // A sticky pill (`bottom-4`, inside the page column), not a docked bar (a second layer of chrome) or a header action
 // (squeezed the title, scrolled off-screen). States the run as "N stories on this model cost N sessions, or here's
@@ -31,7 +32,7 @@ const fixModel = useAgentRunPick(() => host().models, `acceptance-run`);
 const storyCount = (howMany: number): string => `${howMany} ${howMany === 1 ? `story` : `stories`}`;
 
 // What Run will spend: one session per story, the most expensive press in this app when fanned out.
-const spend = computed<string>(() => `${chosen} ${chosen === 1 ? `session` : `sessions`}, one per story`);
+const spend = computed<string>(() => `${chosen} ${chosen === 1 ? `session` : `sessions`}, ${chosen > AT_ONCE ? `${AT_ONCE} at a time` : `one per story`}`);
 </script>
 
 <template>

@@ -1,4 +1,4 @@
-import type { WorkspaceTreeEntry } from "@intentic/sandbox-contract";
+import type { WorkspaceTreeEntry } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 
 // A repo's user stories, read from docs/user-stories: one file is one story, one session, one report, never split by
 // section, since a walkthrough's setup and state live in the whole file. Subdirectories are groups, shown one level

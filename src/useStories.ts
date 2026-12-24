@@ -1,4 +1,4 @@
-import { WorkspaceChildrenSchema, type WorkspaceTreeEntry } from "@intentic/sandbox-contract";
+import { WorkspaceChildrenSchema, type WorkspaceTreeEntry } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed } from "vue";
 import { host } from "./host";

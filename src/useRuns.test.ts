@@ -1,12 +1,14 @@
-import type { IntenticApi } from "@intentic/extension-api";
-import { AgentsListSchema, StartedTurnSchema, WorkspaceChildrenSchema } from "@intentic/sandbox-contract";
+import { type IntenticApi, resetSandboxScope } from "@intentic/extension-api";
+import { fakeSessionApi } from "@intentic/extension-api/session-testing";
+import { AgentsListSchema } from "@intentic/sandbox-contract/schemas/agents-list";
+import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, effectScope, nextTick } from "vue";
 import { bindHost } from "./host";
 import { parseManifest, runManifestPath } from "./runs";
 import type { Story } from "./stories";
-import { startFailure, useRuns } from "./useRuns";
+import { RUN, STORY, useRuns } from "./useRuns";
 
 const story = (slug: string): Story => ({
     repo: `app`,
@@ -16,26 +18,55 @@ const story = (slug: string): Story => ({
     group: ``,
 });
 
+interface Turn {
+    readonly conversationId: string;
+    readonly prompt: string;
+    readonly sendAfter?: string;
+    readonly sendAfterEnd?: true;
+}
+
 interface Harness {
     api: IntenticApi;
     readonly files: Map<string, string>;
-    readonly turns: { readonly conversationId: string; readonly prompt: string }[];
+    readonly turns: Turn[];
+    // Every stop and every take-back, by the session it names, in order.
+    readonly stops: string[];
+    // The sessions open now: what each works on, or the one it waits for.
+    readonly roster: Map<string, { readonly status: string; readonly after?: string | undefined }>;
     fail: string | undefined;
     // Every POST /agent waits on this while it is set, to look at a run halfway through its start.
     hold: Promise<void> | undefined;
 }
 
+const quiet = { plan: false, question: false, permission: false, capability: false, credential: false, conflict: false };
+
 const harness = (stories: Readonly<Record<string, string>>): Harness => {
     const files = new Map(Object.entries(stories));
-    const turns: { conversationId: string; prompt: string }[] = [];
     const state: Harness = {
         files,
-        turns,
+        turns: [],
+        stops: [],
+        roster: new Map(),
         fail: undefined,
         hold: undefined,
         api: undefined as unknown as IntenticApi,
     };
+    const summary = (id: string, status: string, after: string | undefined) => ({
+        id,
+        status,
+        provider: `claude`,
+        harness: `native`,
+        updatedAt: 1,
+        attention: quiet,
+        ...(after === undefined
+            ? {}
+            : {
+                  next: { kind: `land`, after, count: 1 },
+                  queue: { items: [{ id: `booked`, text: `the brief`, voice: `person`, queuedAt: 1, revision: 3, after }], revision: 3, paused: `scheduled`, after },
+              }),
+    });
     state.api = {
+        ...fakeSessionApi().api,
         sandbox: {
             key: (...parts: readonly string[]) => [`sandbox`, ...parts],
             reachable: () => true,
@@ -50,16 +81,21 @@ const harness = (stories: Readonly<Record<string, string>>): Harness => {
                     return WorkspaceChildrenSchema.parse({ entries, hidden: 0 });
                 }
                 if (path === `/agents`) {
-                    return AgentsListSchema.parse({ agents: [] });
+                    return AgentsListSchema.parse({ rev: 1, agents: [...state.roster].map(([id, { status, after }]) => summary(id, status, after)) });
                 }
-                if (path === `/agent` && init?.method === `POST`) {
-                    const body = JSON.parse(String(init.body)) as { conversationId: string; prompt: string };
-                    turns.push(body);
+                const body = JSON.parse(String(init?.body ?? `{}`)) as Turn;
+                if (path === `/agent`) {
+                    state.turns.push(body);
                     await state.hold;
                     if (state.fail !== undefined && body.conversationId.endsWith(`-${state.fail}`)) {
                         throw new Error(`provider refused ${body.conversationId}`);
                     }
-                    return StartedTurnSchema.parse({ run: `started` });
+                    state.roster.set(body.conversationId, { status: body.sendAfter === undefined ? `running` : `idle`, after: body.sendAfter });
+                    return body.sendAfter === undefined ? { run: `started` } : { delivered: `queued` };
+                }
+                if (path === `/agent/stop` || path === `/agent/queue/remove`) {
+                    state.stops.push(`${path} ${body.conversationId}`);
+                    return {};
                 }
                 throw new Error(`404 ${path}`);
             },
@@ -79,6 +115,7 @@ const harness = (stories: Readonly<Record<string, string>>): Harness => {
     return state;
 };
 
+beforeEach(() => resetSandboxScope());
 const scopes: { stop: () => void }[] = [];
 afterEach(() => {
     while (scopes.length > 0) {
@@ -119,11 +156,11 @@ const released = (): { readonly hold: Promise<void>; readonly release: () => voi
     return { hold, release };
 };
 
-const settle = async (): Promise<void> => {
-    for (let tick = 0; tick < 20; tick += 1) {
-        await nextTick();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+// Starts a run and answers its id, for a test about what comes after.
+const startedRun = async (runs: ReturnType<typeof useRuns>, stories: readonly Story[]): Promise<string> => {
+    const runId = await runs.start(input(stories));
+    expect(runId).toBeDefined();
+    return runId ?? ``;
 };
 
 describe(`useRuns`, () => {
@@ -133,7 +170,7 @@ describe(`useRuns`, () => {
         const test = harness({ [login.path]: content });
         const runs = await run(test.api);
 
-        const runId = await runs.start(input([login]));
+        const runId = await startedRun(runs, [login]);
         const manifest = parseManifest(test.files.get(runManifestPath(runId)) ?? ``);
 
         expect(manifest?.stories[0]).toMatchObject({ title: `Sign in`, content, criteria: [`The user signs in`] });
@@ -145,7 +182,8 @@ describe(`useRuns`, () => {
         const test = harness({});
         const runs = await run(test.api);
 
-        await expect(runs.start(input([story(`missing`)]))).rejects.toThrow(/app\/docs\/user-stories\/missing\.md/);
+        expect(await runs.start(input([story(`missing`)]))).toBeUndefined();
+        expect(test.api.operations.at(RUN())?.failure?.detail).toMatch(/app\/docs\/user-stories\/missing\.md/);
         expect([...test.files.keys()].some((path) => path.endsWith(`/run.json`))).toBe(false);
         expect(test.turns).toEqual([]);
     });
@@ -157,10 +195,12 @@ describe(`useRuns`, () => {
         const runs = await run(test.api);
         test.fail = `checkout`;
 
-        const runId = await runs.start(input([login, checkout]));
+        const runId = await startedRun(runs, [login, checkout]);
         const failed = parseManifest(test.files.get(runManifestPath(runId)) ?? ``);
         expect(failed?.launchFailures[`checkout`]).toContain(`provider refused`);
         expect(test.turns).toHaveLength(2);
+
+        await vi.waitFor(() => expect(runs.runs.value[0]?.manifest.launchFailures[`checkout`]).toBeDefined());
 
         test.fail = undefined;
         await runs.retry(runId, `checkout`);
@@ -171,7 +211,41 @@ describe(`useRuns`, () => {
         expect(test.turns[2]?.prompt).toContain(`Base URL: http://localhost:5173`);
         expect(test.turns[2]?.prompt).toContain(`Use the demo account`);
     });
-    it(`lists the run as starting the moment its manifest is written, until every session has answered`, async () => {
+
+    it(`opens four sessions, and every later one behind the one four before it, whatever becomes of that one`, async () => {
+        const stories = [`a`, `b`, `c`, `d`, `e`, `f`, `g`, `h`, `i`].map(story);
+        const test = harness(Object.fromEntries(stories.map(({ path, slug }) => [path, `# ${slug}`])));
+        const runs = await run(test.api);
+        // A refused one is nobody's to wait for: the next in its line waits for the one before it.
+        test.fail = `e`;
+
+        const runId = await startedRun(runs, stories);
+        const waits = Object.fromEntries(test.turns.map(({ conversationId, sendAfter }) => [conversationId.at(-1), sendAfter?.at(-1)]));
+        expect(waits).toEqual({ a: undefined, b: undefined, c: undefined, d: undefined, e: `a`, f: `b`, g: `c`, h: `d`, i: `a` });
+        // Not on its work landing, which a session that only looks never has.
+        expect(test.turns.every(({ sendAfter, sendAfterEnd }) => (sendAfter === undefined) === (sendAfterEnd === undefined))).toBe(true);
+        await vi.waitFor(() => expect(runs.runs.value.find((row) => row.manifest.runId === runId)?.agents).toHaveLength(8));
+    });
+
+    it(`stops a run by taking back what waits, from the back, before what works is stopped`, async () => {
+        const stories = [`a`, `b`, `c`, `d`, `e`, `f`].map(story);
+        const test = harness(Object.fromEntries(stories.map(({ path, slug }) => [path, `# ${slug}`])));
+        const runs = await run(test.api);
+        const runId = await startedRun(runs, stories);
+        await vi.waitFor(() => expect(runs.runs.value).toHaveLength(1));
+
+        await runs.stop(runId);
+        expect(test.stops).toEqual([
+            `/agent/queue/remove xt-${runId}-f`,
+            `/agent/queue/remove xt-${runId}-e`,
+            ...[`a`, `b`, `c`, `d`].map((slug) => `/agent/stop xt-${runId}-${slug}`),
+        ]);
+        test.stops.length = 0;
+        await runs.stop(runId, `b`);
+        expect(test.stops).toEqual([`/agent/stop xt-${runId}-b`]);
+    });
+
+    it(`lists the run as starting the moment its manifest is written, until every session has answered, and starts no second`, async () => {
         const login = story(`login`);
         const checkout = story(`checkout`);
         const test = harness({ [login.path]: `# login`, [checkout.path]: `# checkout` });
@@ -181,49 +255,33 @@ describe(`useRuns`, () => {
 
         const started = runs.start(input([login, checkout]));
         await vi.waitFor(() => expect(test.turns).toHaveLength(2));
-        await vi.waitFor(() => expect(runs.runs.value).toHaveLength(1));
         // Listed already, as starting, with not one session answered yet.
-        expect(runs.runs.value[0]?.starting).toBe(true);
-        expect(runs.starting.value).toBe(true);
+        await vi.waitFor(() => expect(runs.runs.value[0]?.starting).toBe(true));
+        // The view left and came back, or another window has it open.
+        const remounted = await run(test.api);
+        expect(remounted.starting.value).toBe(true);
+        expect(await remounted.start(input([login]))).toBeUndefined();
 
         gate.release();
-        const runId = await started;
-        await settle();
-        expect(parseManifest(test.files.get(runManifestPath(runId)) ?? ``)).not.toHaveProperty(`launching`);
-        expect(runs.runs.value[0]?.starting).toBe(false);
+        await started;
+        expect(test.turns).toHaveLength(2);
+        expect([...test.files.keys()].filter((path) => path.endsWith(`/run.json`))).toHaveLength(1);
+        await vi.waitFor(() => expect(runs.runs.value[0]).toMatchObject({ starting: false, running: true }));
         expect(runs.starting.value).toBe(false);
     });
 
-    it(`refuses a second start while the first is still opening its sessions, from any mount`, async () => {
+    it(`keeps why a retry failed on its story, until it is pressed again`, async () => {
         const login = story(`login`);
         const test = harness({ [login.path]: `# login` });
         const runs = await run(test.api);
-        const gate = released();
-        test.hold = gate.hold;
+        test.fail = `login`;
+        const runId = await startedRun(runs, [login]);
+        await vi.waitFor(() => expect(runs.runs.value[0]?.manifest.launchFailures[`login`]).toBeDefined());
 
-        const first = runs.start(input([login]));
-        await vi.waitFor(() => expect(test.turns).toHaveLength(1));
-        // The view left and came back: a fresh mount of the composable, the same window.
-        const remounted = await run(test.api);
-        expect(remounted.starting.value).toBe(true);
-        await expect(remounted.start(input([login]))).rejects.toThrow(/already starting/);
-
-        gate.release();
-        await first;
-        expect(test.turns).toHaveLength(1);
-        expect([...test.files.keys()].filter((path) => path.endsWith(`/run.json`))).toHaveLength(1);
-    });
-
-    it(`keeps a failed start's reason at module scope, for whichever mount reads it next`, async () => {
-        const test = harness({});
-        const runs = await run(test.api);
-
-        await expect(runs.start(input([story(`missing`)]))).rejects.toThrow();
-        expect(startFailure.value).toMatch(/app\/docs\/user-stories\/missing\.md/);
-
-        const login = story(`login`);
-        test.files.set(login.path, `# login`);
-        await (await run(test.api)).start(input([login]));
-        expect(startFailure.value).toBeUndefined();
+        await runs.retry(runId, `login`);
+        expect(test.api.operations.at(STORY(runId, `login`))?.failure?.detail).toContain(`provider refused`);
+        test.fail = undefined;
+        await runs.retry(runId, `login`);
+        expect(test.api.operations.at(STORY(runId, `login`))?.failure).toBeUndefined();
     });
 });

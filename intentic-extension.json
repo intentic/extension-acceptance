@@ -8,7 +8,7 @@
     "category": "work",
     "icon": "list-check",
     "engines": {
-        "intentic": "^2.0.0"
+        "intentic": "^2.95.0"
     },
     "entry": "dist/extension.js",
     "permissions": {
@@ -22,6 +22,7 @@
             "POST /panels/*/start",
             "POST /agent",
             "POST /agent/stop",
+            "POST /agent/queue/remove",
             "GET /agents",
             "GET /system/browsers"
         ]

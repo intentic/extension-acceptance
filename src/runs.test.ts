@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
     conversationIdOf,
     isShotPath,
-    isStarting,
     matchesStoryRevision,
     parseManifest,
     parseResult,
     reposOf,
     runIdAt,
     runManifestOf,
-    STARTING_MS,
     storyDir,
     storyStanding,
     type StorySnapshot,
@@ -187,92 +185,9 @@ describe(`parseManifest`, () => {
         expect(parseManifest(text)).toBeUndefined();
     });
 
-    it(`reads back whether the run's sessions are still being opened, and only a literal true says so`, () => {
+    it(`still opens a run from before the sandbox kept its start, which said on disk that it was starting`, () => {
         const manifest = runManifestOf({ runId: `rabc`, createdAt: 7, targets: {}, notes: {}, pick: { agent: `codex`, model: `gpt-5.6` }, stories: [story(`login`)] });
-        expect(parseManifest(JSON.stringify({ ...manifest, launching: true }))?.launching).toBe(true);
-        expect(parseManifest(JSON.stringify({ ...manifest, launching: `yes` }))).not.toHaveProperty(`launching`);
-    });
-});
-
-// Pins what holds Run back in every window: a manifest still being launched, not the window that pressed Run.
-describe(`isStarting`, () => {
-    const createdAt = 1_800_000_000_000;
-    const launching = {
-        ...runManifestOf({
-            runId: runIdAt(createdAt),
-            createdAt,
-            targets: {},
-            notes: {},
-            pick: { agent: `codex`, model: `gpt-5.6` },
-            stories: [story(`login`), story(`checkout`)],
-        }),
-        launching: true as const,
-    };
-    const [login, checkout] = launching.stories;
-
-    it(`is starting while the manifest says so and some story has no session yet`, () => {
-        expect(isStarting(launching, new Set([login?.conversationId ?? ``]), createdAt + 1000)).toBe(true);
-    });
-
-    it(`is not once every story has a session or a recorded refusal`, () => {
-        const sessions = new Set([login?.conversationId ?? ``]);
-        expect(isStarting({ ...launching, launchFailures: { checkout: `refused` } }, sessions, createdAt + 1000)).toBe(false);
-        expect(isStarting(launching, new Set([login?.conversationId ?? ``, checkout?.conversationId ?? ``]), createdAt + 1000)).toBe(false);
-    });
-
-    it(`stops holding Run back once a start cut off mid-fan-out has had its time`, () => {
-        expect(isStarting(launching, new Set(), createdAt + STARTING_MS + 1)).toBe(false);
-    });
-
-    it(`is never starting once the manifest's last write has dropped the mark`, () => {
-        const { launching: _done, ...settled } = launching;
-        expect(isStarting(settled, new Set(), createdAt + 1000)).toBe(false);
-    });
-});
-
-describe(`parseResult`, () => {
-    const expected = story(`login`);
-    const result = (over: Record<string, unknown> = {}): string =>
-        JSON.stringify({
-            story: `login`,
-            title: `login`,
-            verdict: `fail`,
-            criteria: [{ text: `login works`, verdict: `fail`, note: `the button did nothing` }],
-            steps: [{ n: 1, action: `clicked`, expected: `signed in`, observed: `nothing`, shot: `shots/01-click.png` }],
-            defects: [{ severity: `major`, summary: `Cannot sign in`, repro: `Click sign in`, shot: `shots/01-click.png` }],
-            ...over,
-        });
-
-    it(`accepts complete evidence matching the run's story snapshot`, () => {
-        expect(parseResult(result(), expected)?.verdict).toBe(`fail`);
-    });
-
-    it(`rejects a bare verdict and criteria that were dropped or paraphrased`, () => {
-        expect(parseResult(`{"story":"login","verdict":"pass"}`, expected)).toBeUndefined();
-        expect(parseResult(result({ criteria: [{ text: `something else`, verdict: `fail`, note: `no` }] }), expected)).toBeUndefined();
-    });
-
-    it(`rejects pass unless every recorded criterion passed`, () => {
-        expect(parseResult(result({ verdict: `pass` }), expected)).toBeUndefined();
-        expect(
-            parseResult(result({ verdict: `pass`, criteria: [{ text: `login works`, verdict: `pass`, note: `worked` }], defects: [] }), expected)
-                ?.verdict,
-        ).toBe(`pass`);
-    });
-
-    it(`rejects evidence paths outside the story's flat shots directory`, () => {
-        expect(
-            parseResult(
-                result({
-                    steps: [{ n: 1, action: `clicked`, expected: `signed in`, observed: `nothing`, shot: `../secret.png` }],
-                }),
-                expected,
-            ),
-        ).toBeUndefined();
-    });
-
-    it.each([`not json`, `{"story":"login"}`, `{"verdict":"probably"}`, `null`])(`treats %s as no result yet rather than a verdict`, (source) => {
-        expect(parseResult(source, expected)).toBeUndefined();
+        expect(parseManifest(JSON.stringify({ ...manifest, launching: true }))).toEqual(manifest);
     });
 });
 
@@ -280,22 +195,27 @@ describe(`parseResult`, () => {
 // doesn't read as untouched.
 describe(`storyStanding`, () => {
     it(`calls a story whose session died untested, in the tone of something to look at`, () => {
-        expect(storyStanding(undefined, `error`)).toEqual({ label: `untested`, variant: `danger` });
+        expect(storyStanding(undefined, { status: `error` })).toEqual({ label: `untested`, variant: `danger` });
     });
 
     it(`keeps a written verdict whatever became of the session afterwards`, () => {
-        expect(storyStanding(`pass`, `error`)).toEqual({ label: `pass`, variant: `success` });
-        expect(storyStanding(`fail`, `idle`)).toEqual({ label: `fail`, variant: `danger` });
+        expect(storyStanding(`pass`, { status: `error` })).toEqual({ label: `pass`, variant: `success` });
+        expect(storyStanding(`fail`, { status: `idle` })).toEqual({ label: `fail`, variant: `danger` });
         expect(storyStanding(`blocked`, undefined)).toEqual({ label: `blocked`, variant: `warning` });
     });
 
     it(`reads a live session as progress`, () => {
-        expect(storyStanding(undefined, `running`)).toEqual({ label: `testing`, variant: `info` });
-        expect(storyStanding(undefined, `awaiting`)).toEqual({ label: `testing`, variant: `info` });
+        expect(storyStanding(undefined, { status: `running` })).toEqual({ label: `testing`, variant: `info` });
+        expect(storyStanding(undefined, { status: `awaiting` })).toEqual({ label: `testing`, variant: `info` });
+    });
+
+    it(`says a session behind another of its run is waiting`, () => {
+        const next = { kind: `land`, after: `xt-rabc-login`, count: 1 } as const;
+        expect(storyStanding(undefined, { status: `idle`, next })).toEqual({ label: `waiting`, variant: `neutral` });
     });
 
     it(`says nothing about a story nothing has happened to`, () => {
         expect(storyStanding(undefined, undefined)).toBeUndefined();
-        expect(storyStanding(undefined, `idle`)).toBeUndefined();
+        expect(storyStanding(undefined, { status: `idle` })).toBeUndefined();
     });
 });

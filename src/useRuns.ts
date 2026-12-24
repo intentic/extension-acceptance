@@ -1,20 +1,19 @@
 import { errorMessage } from "@intentic/base/errors";
-import { sandboxRef, sandboxScopeGuard } from "@intentic/extension-api";
-import {
-    type AgentRunPick,
-    type AgentSummary,
-    AgentsListSchema,
-    StartedTurnSchema,
-    BrowsersListSchema,
-    WorkspaceChildrenSchema,
-} from "@intentic/sandbox-contract";
+import { operationKey, type OperationNotice, type OperationReport, sandboxScopeGuard } from "@intentic/extension-api";
+import type { AgentRunPick } from "@intentic/sandbox-contract/schemas/agent";
+import type { AgentSummary } from "@intentic/sandbox-contract/schemas/agents";
+import { AgentsListSchema } from "@intentic/sandbox-contract/schemas/agents-list";
+import { BrowsersListSchema } from "@intentic/sandbox-contract/schemas/terminal";
+import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { browserSessionName } from "@intentic/sandbox-contract/session-names";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
-import { computed, type Ref, ref, watch } from "vue";
+import { computed, type Ref, watch } from "vue";
 import { briefFor } from "./brief";
 import { host } from "./host";
 import {
-    isStarting,
+    AT_ONCE,
+    isLive,
+    isWaiting,
     parseManifest,
     parseResult,
     reportPath,
@@ -25,7 +24,6 @@ import {
     runManifestPath,
     RUNS_DIR,
     SCAN_RUNS,
-    STARTING_MS,
     type StoryResult,
     type Verdict,
 } from "./runs";
@@ -37,18 +35,13 @@ import { criteriaOf, type Story, targetKeyOf, titleOf } from "./stories";
 // never stored.
 
 const POLL_MS = 3000;
-// How often the clock a manifest's `launching` is read against moves, and only while some run may still be starting.
-const CLOCK_MS = 5000;
 
-// Whether this window is starting a run right now, and why the last start that failed did. Module state, not the view's:
-// a start outlives the view that pressed Run, so a remount finds it still going (Run held back, not armed for a second
-// fan-out of every session), and a failure after leaving mid-start is still there to read when it comes back.
-const launching = sandboxRef(() => false);
-export const startFailure = sandboxRef<string | undefined>(() => undefined);
-
-export const dismissStartFailure = (): void => {
-    startFailure.value = undefined;
-};
+// What this view presses, as the sandbox's operations: busy in every window, and what one failed with is kept until read.
+// Run, which ends in the run's id and says that id while its sessions are still being opened.
+export const RUN = operationKey<string, OperationNotice, { readonly runId: string }>()(() => `run`);
+// A run's Stop, and one of its stories' Retry or Stop beneath it.
+export const RUN_STOP = operationKey<void>()((runId: string) => `runs/${runId}`);
+export const STORY = operationKey<void>()((runId: string, slug: string) => `runs/${runId}/${slug}`);
 
 const launchError = (reason: unknown): string => {
     const message = errorMessage(reason);
@@ -58,8 +51,9 @@ const launchError = (reason: unknown): string => {
 export interface RunRow {
     readonly manifest: RunManifest;
     readonly agents: readonly AgentSummary[];
+    // Some session of it works, or waits to.
     readonly running: boolean;
-    // Its sessions are still being opened (runs.ts isStarting).
+    // Its sessions are still being opened, by this window or another.
     readonly starting: boolean;
 }
 
@@ -121,37 +115,30 @@ export function useRuns() {
         },
     });
 
+    const readRoster = async (): Promise<readonly AgentSummary[]> => AgentsListSchema.parse(await api.sandbox.json(`/agents`)).agents;
+
     // The fleet roster, polled only while some run has work in flight; GET /agents is the whole fleet, the per-run join
     // happens below.
     const conversationIds = computed(() => new Set((runsQuery.data.value ?? []).flatMap((run) => run.stories.map((story) => story.conversationId))));
     const agentsQuery = useQuery({
         queryKey: agentsKey,
         enabled: computed(() => api.sandbox.reachable() && conversationIds.value.size > 0),
-        queryFn: async (): Promise<AgentSummary[]> => AgentsListSchema.parse(await api.sandbox.json(`/agents`)).agents,
+        queryFn: async (): Promise<readonly AgentSummary[]> => await readRoster(),
         refetchInterval: (state) =>
-            (state.state.data ?? []).some(
-                (agent) => conversationIds.value.has(agent.id) && (agent.status === `running` || agent.status === `awaiting`),
-            )
-                ? POLL_MS
-                : false,
+            (state.state.data ?? []).some((agent) => conversationIds.value.has(agent.id) && (isLive(agent) || isWaiting(agent))) ? POLL_MS : false,
     });
 
-    // A manifest's `launching` stops being believed after STARTING_MS with nothing else changing to say so, so the clock
-    // it is read against has to move on its own; only while some manifest could still be starting.
-    const now = ref(Date.now());
-    const mayBeStarting = computed(() =>
-        (runsQuery.data.value ?? []).some((manifest) => manifest.launching === true && now.value - manifest.createdAt < STARTING_MS),
-    );
-    watch(
-        mayBeStarting,
-        (ticking, _was, onCleanup) => {
-            if (ticking) {
-                const timer = setInterval(() => (now.value = Date.now()), CLOCK_MS);
-                onCleanup(() => clearInterval(timer));
-            }
-        },
-        { immediate: true },
-    );
+    const refresh = async (): Promise<void> => {
+        await Promise.all([queryClient.invalidateQueries({ queryKey: runsKey.value }), queryClient.invalidateQueries({ queryKey: agentsKey.value })]);
+    };
+
+    // Run waits while any run is being started, here or in another window, whose sessions this one reads once it is over.
+    const { busy: starting, progress: opening } = api.operations.use(RUN());
+    watch(starting, (now) => {
+        if (!now) {
+            void refresh();
+        }
+    });
 
     const agentsById = computed(() => new Map((agentsQuery.data.value ?? []).map((agent) => [agent.id, agent])));
     const runs = computed<RunRow[]>(() =>
@@ -163,15 +150,11 @@ export function useRuns() {
             return {
                 manifest,
                 agents,
-                running: agents.some((agent) => agent.status === `running` || agent.status === `awaiting`),
-                starting: isStarting(manifest, new Set(agents.map((agent) => agent.id)), now.value),
+                running: agents.some((agent) => isLive(agent) || isWaiting(agent)),
+                starting: starting.value && opening.value?.runId === manifest.runId,
             };
         }),
     );
-
-    // Run waits while any run is being started: this window's own start (from before any manifest exists until its last
-    // write), or one the manifests say another window or an earlier mount is still opening.
-    const starting = computed<boolean>(() => launching.value || runs.value.some((run) => run.starting));
 
     const live = computed<boolean>(() => runs.value.some((run) => run.running));
 
@@ -266,9 +249,14 @@ export function useRuns() {
             },
         });
 
+    const post = async (path: string, body: object): Promise<void> => {
+        await api.sandbox.json(path, { method: `POST`, headers: { "content-type": `application/json` }, body: JSON.stringify(body) });
+    };
+
     // Writes the manifest before fanning out turns: a turn started with nothing on disk describing it is unrecoverable,
-    // while a manifest with no turns behind it just needs a retry.
-    const launch = async (manifest: RunManifest, story: RunManifest["stories"][number]): Promise<void> => {
+    // while a manifest with no turns behind it just needs a retry. `after` is the session of the run this one waits for: the
+    // sandbox starts it once that one has ended, however it ended, with every window closed and across a restart.
+    const launch = async (manifest: RunManifest, story: RunManifest["stories"][number], after?: string): Promise<void> => {
         const brief = briefFor({
             story,
             runId: manifest.runId,
@@ -288,13 +276,37 @@ export function useRuns() {
             runRole: `acceptance-run`,
             // Spread verbatim: the pick's fields ARE the turn's (contract AgentRunPickSchema).
             ...manifest.pick,
+            ...(after === undefined ? {} : { sendAfter: after, sendAfterEnd: true }),
         };
-        StartedTurnSchema.parse(
-            await api.sandbox.json(`/agent`, { method: `POST`, headers: { "content-type": `application/json` }, body: JSON.stringify(body) }),
-        );
+        await post(`/agent`, body);
     };
 
-    const launchRun = async (input: StartRunInput, current: () => boolean): Promise<string> => {
+    // Opens a run's sessions in AT_ONCE lines, each behind the last one opened in its own, and answers why any was refused.
+    const launchAll = async (manifest: RunManifest, current: () => boolean): Promise<Readonly<Record<string, string>>> => {
+        const failures: Record<string, string> = {};
+        const lines = Array.from({ length: AT_ONCE }, (_, line) => manifest.stories.filter((_story, index) => index % AT_ONCE === line));
+        await Promise.all(
+            lines.map(async (stories) => {
+                let before: string | undefined;
+                for (const story of stories) {
+                    try {
+                        // A sandbox switch meanwhile would open the rest in the one the reader just moved to.
+                        if (!current()) {
+                            throw new Error(`The sandbox changed before this session was opened.`);
+                        }
+                        await launch(manifest, story, before);
+                        before = story.conversationId;
+                    } catch (error) {
+                        failures[story.slug] = launchError(error);
+                    }
+                }
+            }),
+        );
+        return failures;
+    };
+
+    const launchRun = async (input: StartRunInput, report: OperationReport<{ readonly runId: string }>): Promise<string> => {
+        const current = sandboxScopeGuard();
         const createdAt = Date.now();
         const runId = runIdAt(createdAt);
         // Every selected story is read here, at the run's own point in time, unlike the list's bounded prefetch;
@@ -316,51 +328,31 @@ export function useRuns() {
             pick: input.pick,
             stories: snapshots,
         });
-        await api.workspace.write(runManifestPath(runId), JSON.stringify({ ...manifest, launching: true }, null, 2));
+        await api.workspace.write(runManifestPath(runId), JSON.stringify(manifest, null, 2));
         // The manifest is the run's truth, so it is listed (as starting) at once, here as in every other window, rather
         // than only once every session has answered.
+        report.progress({ runId });
         void queryClient.invalidateQueries({ queryKey: runsKey.value });
-        if (!current()) {
-            throw new Error(`The sandbox changed before the sessions were opened; none were started.`);
-        }
-        // Fired together, not in sequence, since the fleet runs them in parallel anyway and sequential awaits would
-        // stagger the cards for no reason.
-        const launched = await Promise.allSettled(manifest.stories.map(async (story) => await launch(manifest, story)));
-        const launchFailures = Object.fromEntries(
-            launched.flatMap((result, index) =>
-                result.status === `fulfilled` ? [] : [[manifest.stories[index]?.slug ?? `unknown`, launchError(result.reason)] as const],
-            ),
-        );
-        // Always rewritten, refusals or not: dropping `launching` is what tells every window the run has finished starting.
-        if (current()) {
+        const launchFailures = await launchAll(manifest, current);
+        if (current() && Object.keys(launchFailures).length > 0) {
             await api.workspace.write(runManifestPath(runId), JSON.stringify({ ...manifest, launchFailures }, null, 2));
         }
-        await Promise.all([queryClient.invalidateQueries({ queryKey: runsKey.value }), queryClient.invalidateQueries({ queryKey: agentsKey.value })]);
         return runId;
     };
 
-    // Refuses while this window is already starting one: the button is held back too, but a second press can come from
-    // a remounted view, and every press is a fan-out of one session per story. A failure is kept in startFailure as well
-    // as thrown, since the view that pressed Run may be gone by then.
-    const start = async (input: StartRunInput): Promise<string> => {
-        if (launching.value) {
-            throw new Error(`A run is already starting; its sessions are still being opened.`);
-        }
-        const current = sandboxScopeGuard();
-        launching.value = true;
-        startFailure.value = undefined;
-        try {
-            return await launchRun(input, current);
-        } catch (error) {
-            if (current()) {
-                startFailure.value = launchError(error);
-            }
-            throw error;
-        } finally {
-            if (current()) {
-                launching.value = false;
-            }
-        }
+    // Answers the run's id, or undefined when it did not start: a press while another is still opening its sessions, here or
+    // in another window, starts nothing, and what a failed one said stays with the operation. A session refused is no
+    // failure of the press: its story says so, with a Retry.
+    const start = async (input: StartRunInput): Promise<string | undefined> => {
+        const started = await api.operations.start(RUN(), {
+            what: `Starting an acceptance run`,
+            failed: `The run did not start`,
+            // Its end well is the run itself, shown in the view and on the agents board.
+            quietWhen: () => true,
+            record: {},
+            task: async (report) => await launchRun(input, report),
+        });
+        return started.kind === `ran` ? started.run.value : undefined;
     };
 
     const retry = async (runId: string, slug: string): Promise<void> => {
@@ -369,35 +361,61 @@ export function useRuns() {
         if (manifest === undefined || story === undefined || manifest.launchFailures[slug] === undefined) {
             return;
         }
-        try {
-            // Scoped to the provider call alone, so a storage failure after a successful launch isn't rewritten as a
-            // refused session.
-            try {
-                await launch(manifest, story);
-            } catch (error) {
-                await api.workspace.write(
-                    runManifestPath(runId),
-                    JSON.stringify({ ...manifest, launchFailures: { ...manifest.launchFailures, [slug]: launchError(error) } }, null, 2),
-                );
-                throw error;
-            }
-            const launchFailures = Object.fromEntries(Object.entries(manifest.launchFailures).filter(([failed]) => failed !== slug));
+        const { [slug]: _was, ...others } = manifest.launchFailures;
+        const keep = async (launchFailures: RunManifest["launchFailures"]): Promise<void> => {
             await api.workspace.write(runManifestPath(runId), JSON.stringify({ ...manifest, launchFailures }, null, 2));
-        } finally {
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: runsKey.value }),
-                queryClient.invalidateQueries({ queryKey: agentsKey.value }),
-            ]);
+        };
+        await api.operations.start(STORY(runId, slug), {
+            what: `Starting the session for ${story.title}`,
+            failed: `The session for ${story.title} did not start`,
+            quietWhen: () => true,
+            // A second session on the same story from another window would land in the first one's conversation.
+            record: {},
+            task: async () => {
+                // Scoped to the provider call alone, so a storage failure after a successful launch isn't rewritten as a
+                // refused session.
+                try {
+                    await launch(manifest, story);
+                } catch (error) {
+                    await keep({ ...others, [slug]: launchError(error) });
+                    throw error;
+                }
+                await keep(others);
+            },
+        });
+        await refresh();
+    };
+
+    // Stops a session, or takes it back while it still waits; it goes with its only message.
+    const stopSession = async (agent: AgentSummary): Promise<void> => {
+        if (!isWaiting(agent)) {
+            await post(`/agent/stop`, { conversationId: agent.id });
+            return;
+        }
+        for (const { id, revision } of agent.queue?.items ?? []) {
+            await post(`/agent/queue/remove`, { conversationId: agent.id, id, revision });
         }
     };
 
-    const stop = async (conversationId: string): Promise<void> => {
-        await api.sandbox.json(`/agent/stop`, {
-            method: `POST`,
-            headers: { "content-type": `application/json` },
-            body: JSON.stringify({ conversationId }),
+    // Stops one story's session, or every one of the run's without a `slug`. On the roster as it is now, since a waiting one
+    // may have started since it was last read. What waits goes first and from the back: a session taken back or stopped lets
+    // the one behind it start.
+    const stop = async (runId: string, slug?: string): Promise<void> => {
+        const stories = runsQuery.data.value?.find((run) => run.runId === runId)?.stories.filter((story) => slug === undefined || story.slug === slug) ?? [];
+        await api.operations.start(slug === undefined ? RUN_STOP(runId) : STORY(runId, slug), {
+            what: slug === undefined ? `Stopping an acceptance run` : `Stopping the session for ${stories[0]?.title ?? slug}`,
+            failed: slug === undefined ? `Not every session of the run could be stopped` : `The session could not be stopped`,
+            quietWhen: () => true,
+            task: async () => {
+                const roster = new Map((await readRoster()).map((agent) => [agent.id, agent]));
+                const agents = stories.flatMap((story) => roster.get(story.conversationId) ?? []);
+                for (const agent of agents.filter(isWaiting).toReversed()) {
+                    await stopSession(agent);
+                }
+                await Promise.all(agents.filter(isLive).map(stopSession));
+            },
         });
-        await queryClient.invalidateQueries({ queryKey: agentsKey.value });
+        await refresh();
     };
 
     return {
@@ -417,10 +435,7 @@ export function useRuns() {
         // isPending, not isLoading: true even while `enabled` still gates the fetch on the sandbox handshake, so that window
         // reads as loading rather than as "nothing has been tested yet".
         isPending: runsQuery.isPending,
-        refresh: async (): Promise<void> => {
-            await queryClient.invalidateQueries({ queryKey: runsKey.value });
-        },
-        // A run is being started, here or as another window's manifest says; Run waits for it.
+        // A run is being started, here or in another window; Run waits for it.
         starting,
         start,
         retry,

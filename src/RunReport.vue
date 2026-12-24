@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { errorMessage } from "@intentic/base/errors";
 import {
     appLink,
     Button,
@@ -9,6 +8,7 @@ import {
     Icon,
     Markdown,
     Notice,
+    type NoticeModel,
     noticeOf,
     SkeletonSnapshot,
     StatusBadge,
@@ -18,8 +18,8 @@ import {
 } from "@intentic/extension-ui";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { host } from "./host";
-import { isShotPath, storyDir, storyStanding } from "./runs";
-import { launchFailureOf, type LiveBrowser, type RunRow, type StoryOutcome } from "./useRuns";
+import { isLive, isShotPath, isWaiting, storyDir, storyStanding } from "./runs";
+import { launchFailureOf, type LiveBrowser, RUN_STOP, type RunRow, STORY, type StoryOutcome } from "./useRuns";
 
 // One run, story by story: verdict, walkthrough, and screenshots; a story with no result yet shows its live session
 // instead. Watch streams that session's Chromium into the Browsers area, shown only once the daemon actually lists it.
@@ -32,17 +32,25 @@ const { run, outcomes, browsers, loading, stop, retry } = defineProps<{
     // Live browsers by conversationId; see useRuns.
     browsers: Readonly<Record<string, LiveBrowser>>;
     loading: boolean;
-    // Ends one story's session, callable from here rather than the Agents board, so a fan-out of unattended sessions
-    // can be stopped from the surface that started it.
-    stop: (conversationId: string) => Promise<void>;
+    // Ends one story's session, or with no slug every one of the run's, so a fan-out of unattended sessions can be stopped
+    // from the surface that started it.
+    stop: (runId: string, slug?: string) => Promise<void>;
     // Relaunches a story whose request was refused before a fleet session ever existed.
     retry: (runId: string, slug: string) => Promise<void>;
 }>();
 
 const api = host();
 const open = ref(new Set<string>());
-const failure = ref<string | undefined>(undefined);
-const retrying = ref(new Set<string>());
+// What was pressed on this run and its stories, which the sandbox keeps (useRuns.ts STORY, RUN_STOP).
+const scope = computed(() => RUN_STOP(run.manifest.runId).key);
+const presses = api.operations.watch(scope);
+const pressing = (slug: string): boolean => api.operations.running(STORY(run.manifest.runId, slug).key);
+const stopping = computed(() => api.operations.at(RUN_STOP(run.manifest.runId))?.state === `running`);
+const failures = computed(() =>
+    api.operations
+        .under(scope.value)
+        .flatMap(({ key, failure }) => (failure === undefined ? [] : [{ key, notice: { tone: `danger`, ...failure } satisfies NoticeModel }])),
+);
 // Object URLs by workspace path, minted once per shot and revoked together when this view unmounts.
 const shots = reactive<Record<string, string>>({});
 const reportEl = ref<Record<string, HTMLElement | undefined>>({});
@@ -81,7 +89,7 @@ const verdictBadge = (slug: string): { readonly label: string; readonly variant:
         return { label: `invalid result`, variant: `danger` };
     }
     const agent = agentOf(slug);
-    const standing = storyStanding(outcomes[slug]?.result?.verdict, agent?.status);
+    const standing = storyStanding(outcomes[slug]?.result?.verdict, agent);
     if (standing !== undefined) {
         return standing;
     }
@@ -107,37 +115,21 @@ const browserLink = (slug: string) => {
     return appLink(api.href(path), () => api.navigate(path));
 };
 
-// Live only: a settled session has nothing to stop, and the button would offer to do nothing.
-const isLive = (slug: string): boolean => {
-    const status = agentOf(slug)?.status;
-    return status === `running` || status === `awaiting`;
+// A settled session has nothing to stop, and the button would offer to do nothing.
+const canStop = (slug: string): boolean => {
+    const agent = agentOf(slug);
+    return agent !== undefined && (isLive(agent) || isWaiting(agent));
 };
 
-const halt = async (slug: string): Promise<void> => {
-    const id = conversationOf(slug);
-    if (id === undefined) {
-        return;
+// What an open story says while there is no report to read.
+const unreported = (slug: string): string => {
+    const agent = agentOf(slug);
+    if (agent !== undefined && isWaiting(agent)) {
+        return `Starts as another session of this run ends.`;
     }
-    failure.value = undefined;
-    try {
-        await stop(id);
-    } catch (error) {
-        failure.value = errorMessage(error);
-    }
-};
-
-const relaunch = async (slug: string): Promise<void> => {
-    retrying.value = new Set([...retrying.value, slug]);
-    failure.value = undefined;
-    try {
-        await retry(run.manifest.runId, slug);
-    } catch (error) {
-        failure.value = errorMessage(error);
-    } finally {
-        const next = new Set(retrying.value);
-        next.delete(slug);
-        retrying.value = next;
-    }
+    return agent !== undefined && isLive(agent)
+        ? `Still testing: the report is written at the end of the walkthrough.`
+        : `No report was written. Open the session to see how far it got.`;
 };
 
 // The agent's live one-liner when there's no report yet: the browser's own page first (the same fact the Watch button
@@ -220,6 +212,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+    presses.dispose();
     for (const url of Object.values(shots)) {
         URL.revokeObjectURL(url);
     }
@@ -243,10 +236,28 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
                 <span>{{ run.manifest.pick.agent }} · {{ run.manifest.pick.model }}</span>
                 <span>{{ timeAgo(run.manifest.createdAt) }}</span>
                 <span v-if="defects.length > 0" class="text-danger">{{ defects.length }} {{ defects.length === 1 ? `defect` : `defects` }}</span>
+                <Button
+                    v-if="run.running"
+                    class="ml-auto"
+                    label="Stop run"
+                    size="small"
+                    severity="secondary"
+                    :loading="stopping"
+                    :disabled="run.starting"
+                    @click="stop(run.manifest.runId)"
+                >
+                    <template #icon><Icon name="stop" /></template>
+                </Button>
             </div>
         </Card>
 
-        <Notice v-if="failure" :of="noticeOf(failure)" />
+        <Notice
+            v-for="failure in failures"
+            :key="failure.key"
+            :of="failure.notice"
+            dismiss-label="Dismiss"
+            @dismiss="api.operations.dismiss(failure.key)"
+        />
 
         <div class="overflow-hidden rounded-lg border border-line-subtle bg-card">
             <!-- A report has its own measure and its own screenshots; not a fact hanging off the story's title. -->
@@ -282,15 +293,23 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
                         label="Retry"
                         size="small"
                         severity="secondary"
-                        :loading="retrying.has(story.slug)"
-                        @click="relaunch(story.slug)"
+                        :loading="pressing(story.slug)"
+                        @click="retry(run.manifest.runId, story.slug)"
                     >
                         <template #icon><Icon name="refresh" /></template>
                     </Button>
                     <Button v-if="agentOf(story.slug)" label="Session" size="small" severity="secondary" as="a" v-bind="sessionLink(story.slug)">
                         <template #icon><Icon name="comments" /></template>
                     </Button>
-                    <Button v-if="isLive(story.slug)" label="Stop" size="small" severity="secondary" @click="halt(story.slug)">
+                    <Button
+                        v-if="canStop(story.slug)"
+                        label="Stop"
+                        size="small"
+                        severity="secondary"
+                        :loading="pressing(story.slug)"
+                        :disabled="stopping"
+                        @click="stop(run.manifest.runId, story.slug)"
+                    >
                         <template #icon><Icon name="stop" /></template>
                     </Button>
                 </template>
@@ -329,13 +348,7 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
                         />
                         <!-- For the compiler: `failureOf` is a call, so the v-else-if guard above can't narrow it. -->
                         <Notice v-else-if="failureOf(story.slug)" :of="noticeOf(failureOf(story.slug) ?? ``)" />
-                        <div v-else :class="ui.emptyState()">
-                            {{
-                                verdictBadge(story.slug).variant === `info`
-                                    ? `Still testing: the report is written at the end of the walkthrough.`
-                                    : `No report was written. Open the session to see how far it got.`
-                            }}
-                        </div>
+                        <div v-else :class="ui.emptyState()">{{ unreported(story.slug) }}</div>
 
                         <!-- Criteria appear in authored order with one verdict each. -->
                         <!-- The verdict matrix uses full reading size and contrast. -->

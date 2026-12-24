@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { errorMessage } from "@intentic/base/errors";
 import type { PickedModel } from "@intentic/extension-api";
-import { runPickOf } from "@intentic/sandbox-contract";
+import { runPickOf } from "@intentic/sandbox-contract/schemas/agent";
 import {
     Checkbox,
     ui,
@@ -21,14 +21,15 @@ import {
 import { computed, onMounted, ref } from "vue";
 import { markAcceptanceSeen } from "./attention";
 import DevServerChip from "./DevServerChip.vue";
-import { matchesStoryRevision, reposOf, RUNS_DIR, SCAN_RUNS, storyStanding, type Verdict } from "./runs";
+import { host } from "./host";
+import { isLive, isWaiting, matchesStoryRevision, reposOf, RUNS_DIR, SCAN_RUNS, storyStanding, type Verdict } from "./runs";
 import RunControls from "./RunControls.vue";
 import RunReport from "./RunReport.vue";
 import { newStoryMarkdown, type Story, targetKeyOf } from "./stories";
 import StoryComposer from "./StoryComposer.vue";
 import StoryRow from "./StoryRow.vue";
 import TargetChip from "./TargetChip.vue";
-import { dismissStartFailure, launchFailureOf, type RunRow, startFailure, useRuns } from "./useRuns";
+import { launchFailureOf, RUN, type RunRow, useRuns } from "./useRuns";
 import { useStories } from "./useStories";
 import { useTargets } from "./useTargets";
 
@@ -83,16 +84,10 @@ const actionError = ref<string | undefined>(undefined);
 const openRun = computed<RunRow | undefined>(() => runs.value.find((run) => run.manifest.runId === openRunId.value));
 const outcomes = useRunOutcomes(openRunId);
 
-// A failed start is read from useRuns' module state, not this view's, so it is still here after leaving mid-start.
-const topError = computed(
-    () => actionError.value ?? startFailure.value ?? storiesError.value ?? targets.error.value ?? runsError.value ?? outcomes.error.value?.message,
-);
+// Why the last run did not start, which the sandbox keeps: still here after leaving mid-start.
+const { failure: startFailure, dismiss: dismissStartFailure } = host().operations.use(RUN());
 // Only what a press here caused can be put away; a read that is failing says so until it stops failing.
-const dismissible = computed(() => actionError.value !== undefined || startFailure.value !== undefined);
-const dismissError = (): void => {
-    actionError.value = undefined;
-    dismissStartFailure();
-};
+const topError = computed(() => actionError.value ?? storiesError.value ?? targets.error.value ?? runsError.value ?? outcomes.error.value?.message);
 
 // Opening the area clears the rail's unread badge immediately, rather than waiting for the next poll.
 onMounted(() => void markAcceptanceSeen());
@@ -200,7 +195,7 @@ const statuses = computed<Readonly<Record<string, { readonly label: string; read
                 continue;
             }
             const agent = run.agents.find((item) => item.id === entry.conversationId);
-            const standing = storyStanding(verdicts.value[run.manifest.runId]?.[entry.slug], agent?.status);
+            const standing = storyStanding(verdicts.value[run.manifest.runId]?.[entry.slug], agent);
             if (standing !== undefined) {
                 found.set(entry.path, standing);
                 continue;
@@ -234,7 +229,7 @@ const tally = (run: RunRow): { readonly label: string; readonly variant: StatusV
             return (
                 known?.[story.slug] !== undefined ||
                 launchFailureOf(run, story.slug) !== undefined ||
-                (agent !== undefined && agent.status !== `running` && agent.status !== `awaiting`)
+                (agent !== undefined && !isLive(agent) && !isWaiting(agent))
             );
         }).length;
         return { label: `${done}/${run.manifest.stories.length} done`, variant: `info` };
@@ -299,22 +294,17 @@ const toggle = (path: string): void => {
 };
 
 // The header already decided who, the ticks what; this adds the addresses. Story text is re-read by useRuns at launch,
-// so the manifest records the exact revision, including files beyond this list's prefetch. Not through `attempt`: a
-// failed start is kept by useRuns at module scope (startFailure), where this view, or the next to open, shows it.
+// so the manifest records the exact revision, including files beyond this list's prefetch.
 const run = async (model: PickedModel): Promise<void> => {
     actionError.value = undefined;
-    try {
-        openRunId.value = await start({
-            stories: chosen.value,
-            targets: Object.fromEntries(groups.value.map((story) => [targetKeyOf(story), targets.addressOf(story.repo, story.group) ?? ``])),
-            // The whole pick, in the wire's own vocabulary: every session in the fan-out opens on it, and Retry
-            // reads it back off the manifest months later.
-            pick: runPickOf(model),
-            notes: notes.value,
-        });
-    } catch {
-        // Already in startFailure; a press refused because a start was still going has nothing to report.
-    }
+    openRunId.value = await start({
+        stories: chosen.value,
+        targets: Object.fromEntries(groups.value.map((story) => [targetKeyOf(story), targets.addressOf(story.repo, story.group) ?? ``])),
+        // The whole pick, in the wire's own vocabulary: every session in the fan-out opens on it, and Retry
+        // reads it back off the manifest months later.
+        pick: runPickOf(model),
+        notes: notes.value,
+    });
 };
 </script>
 
@@ -328,7 +318,14 @@ const run = async (model: PickedModel): Promise<void> => {
             </template>
         </PageHeader>
 
-        <Notice v-if="topError" :of="noticeOf(topError)" class="mb-4" :dismiss-label="dismissible ? `Dismiss` : ``" @dismiss="dismissError" />
+        <Notice
+            v-if="topError"
+            :of="noticeOf(topError)"
+            class="mb-4"
+            :dismiss-label="actionError === undefined ? `` : `Dismiss`"
+            @dismiss="actionError = undefined"
+        />
+        <Notice v-if="startFailure" :of="{ tone: `danger`, ...startFailure }" class="mb-4" dismiss-label="Dismiss" @dismiss="dismissStartFailure" />
 
         <!-- One run's report in place of the two lists; a back link, not a tab, since you're viewing a thing, not filtering a list. -->
         <template v-if="openRun">

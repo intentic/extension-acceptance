@@ -1,4 +1,4 @@
-import { type PanelSummary, PanelsListSchema } from "@intentic/sandbox-contract";
+import { type PanelSummary, PanelsListSchema } from "@intentic/sandbox-contract/schemas/panels";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, type Ref, ref } from "vue";
 import { host } from "./host";
