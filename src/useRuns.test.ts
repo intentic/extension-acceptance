@@ -6,6 +6,7 @@ import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, effectScope, nextTick } from "vue";
 import { bindHost } from "./host";
+import { hostQuery } from "./hostQuery.testing";
 import { parseManifest, runManifestPath } from "./runs";
 import type { Story } from "./stories";
 import { RUN, STORY, useRuns } from "./useRuns";
@@ -70,19 +71,25 @@ const harness = (stories: Readonly<Record<string, string>>): Harness => {
         sandbox: {
             key: (...parts: readonly string[]) => [`sandbox`, ...parts],
             reachable: () => true,
+            query: hostQuery,
+            rpc: {
+                workspace: {
+                    children: async () => {
+                        const entries = [...files.keys()]
+                            .filter((file) => file.endsWith(`/run.json`))
+                            .map((file) => {
+                                const dir = file.slice(0, -`/run.json`.length);
+                                return { name: dir.split(`/`).at(-1) ?? dir, path: dir, type: `dir` as const };
+                            });
+                        return WorkspaceChildrenSchema.parse({ entries, hidden: 0 });
+                    },
+                },
+                agents: {
+                    list: async () =>
+                        AgentsListSchema.parse({ rev: 1, agents: [...state.roster].map(([id, { status, after }]) => summary(id, status, after)) }),
+                },
+            },
             json: async (path: string, init?: RequestInit) => {
-                if (path.startsWith(`/workspace/children`)) {
-                    const entries = [...files.keys()]
-                        .filter((file) => file.endsWith(`/run.json`))
-                        .map((file) => {
-                            const dir = file.slice(0, -`/run.json`.length);
-                            return { name: dir.split(`/`).at(-1) ?? dir, path: dir, type: `dir` as const };
-                        });
-                    return WorkspaceChildrenSchema.parse({ entries, hidden: 0 });
-                }
-                if (path === `/agents`) {
-                    return AgentsListSchema.parse({ rev: 1, agents: [...state.roster].map(([id, { status, after }]) => summary(id, status, after)) });
-                }
                 const body = JSON.parse(String(init?.body ?? `{}`)) as Turn;
                 if (path === `/agent`) {
                     state.turns.push(body);
@@ -133,11 +140,11 @@ const run = async (api: IntenticApi): Promise<ReturnType<typeof useRuns>> => {
         throw new Error(`the composable returned nothing`);
     }
     scopes.push(scope);
-    for (let tick = 0; tick < 100 && result.isPending.value; tick += 1) {
+    for (let tick = 0; tick < 100 && result.loaded.value.state === `waiting`; tick += 1) {
         await nextTick();
         await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    expect(result.isPending.value, `the query never settled`).toBe(false);
+    expect(result.loaded.value.state, `the query never settled`).not.toBe(`waiting`);
     return result;
 };
 

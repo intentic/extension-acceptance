@@ -1,4 +1,4 @@
-import { type PanelSummary, PanelsListSchema } from "@intentic/sandbox-contract/schemas/panels";
+import type { IntenticApi } from "@intentic/extension-api";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, type Ref, ref } from "vue";
 import { host } from "./host";
@@ -7,6 +7,9 @@ import { targetKeyOf } from "./stories";
 // One dev server per repo, one address per (repo, group) pair; a repo can serve several apps, so the group states
 // which. A single `/panels` query with per-repo accessors, since a run spans many repos. Loopback is the answer inside
 // the sandbox; the preview URL is never a fallback, since a stopped panel answers it with a 502.
+
+/** What the daemon says of one repo's dev server. */
+export type PanelSummary = Awaited<ReturnType<IntenticApi["sandbox"]["rpc"]["panels"]["list"]>>["panels"][number];
 
 // Polls only while a panel is starting; nothing left to watch once every panel has settled.
 const POLL_MS = 2000;
@@ -64,7 +67,7 @@ export function useTargets(
     const query = useQuery({
         queryKey: key,
         enabled: computed(() => api.sandbox.reachable()),
-        queryFn: async (): Promise<PanelSummary[]> => PanelsListSchema.parse(await api.sandbox.json(`/panels`)).panels,
+        queryFn: async (): Promise<PanelSummary[]> => (await api.sandbox.rpc.panels.list()).panels,
         // Reads the query's own data; a vue-query option runs during setup, before an outer const would exist.
         refetchInterval: (state) => ((state.state.data ?? []).some((panel) => panel.running && !panel.healthy) ? POLL_MS : false),
     });

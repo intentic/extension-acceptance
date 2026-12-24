@@ -1,6 +1,6 @@
 import type { WorkspaceTreeEntry } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { describe, expect, it } from "vitest";
-import { criteriaOf, newStoryMarkdown, slugOf, type Story, storiesOf, storyPath, targetKeyOf, titleOf, uniqueOf } from "./stories";
+import { criteriaOf, newStoryCaret, newStoryMarkdown, slugOf, type Story, storiesOf, storyPath, targetKeyOf, titleOf, uniqueOf } from "./stories";
 
 const file = (path: string): WorkspaceTreeEntry => ({ name: path.split(`/`).pop() ?? path, path, type: `file` });
 const dir = (path: string): WorkspaceTreeEntry => ({ name: path.split(`/`).pop() ?? path, path, type: `dir` });
@@ -132,6 +132,14 @@ describe(`newStoryMarkdown`, () => {
     // above the heading keeps it a heading, not a paragraph.
     it(`is the trimmed title, the section the run grades against, and an empty bullet to type into`, () => {
         expect(written).toBe(`# Sign in\n\n## Acceptance criteria\n\n- \n`);
+    });
+
+    // One short of the space, the first criterion typed was `-Typed`: a line of prose, not a bullet.
+    it(`takes the caret after the bullet's space, so what is typed there is a criterion`, () => {
+        const caret = newStoryCaret(written);
+
+        expect(criteriaOf(`${written.slice(0, caret)}Typed${written.slice(caret)}`)).toHaveLength(1);
+        expect(written.slice(0, caret).endsWith(`\n- `)).toBe(true);
     });
 
     // The empty bullet must not itself count as a criterion, or a fresh story would show one already.

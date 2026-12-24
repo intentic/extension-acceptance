@@ -2,14 +2,13 @@ import { errorMessage } from "@intentic/base/errors";
 import { operationKey, type OperationNotice, type OperationReport, sandboxScopeGuard } from "@intentic/extension-api";
 import type { AgentRunPick } from "@intentic/sandbox-contract/schemas/agent";
 import type { AgentSummary } from "@intentic/sandbox-contract/schemas/agents";
-import { AgentsListSchema } from "@intentic/sandbox-contract/schemas/agents-list";
 import { BrowsersListSchema } from "@intentic/sandbox-contract/schemas/terminal";
-import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { browserSessionName } from "@intentic/sandbox-contract/session-names";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, type Ref, watch } from "vue";
 import { briefFor } from "./brief";
 import { host } from "./host";
+import { failureOf, settled } from "./reads";
 import {
     AT_ONCE,
     isLive,
@@ -100,13 +99,12 @@ export function useRuns() {
     const runsKey = computed(() => api.sandbox.key(`acceptance`, `runs`));
     const agentsKey = computed(() => api.sandbox.key(`acceptance`, `agents`));
 
-    const runsQuery = useQuery({
+    const runsRead = api.sandbox.query({
         queryKey: runsKey,
-        enabled: computed(() => api.sandbox.reachable()),
         queryFn: async (): Promise<RunManifest[]> => {
             // No runs directory yet is the ordinary first state, not an error.
-            const listing = await api.sandbox.json(`/workspace/children?path=${encodeURIComponent(RUNS_DIR)}`);
-            const dirs = WorkspaceChildrenSchema.parse(listing).entries.filter((entry) => entry.type === `dir`);
+            const listing = await api.sandbox.rpc.workspace.children({ path: RUNS_DIR });
+            const dirs = listing.entries.filter((entry) => entry.type === `dir`);
             const manifests = await Promise.all(dirs.map(async (entry) => await api.workspace.file(`${entry.path}/run.json`)));
             return manifests
                 .flatMap((text) => (text === undefined ? [] : [parseManifest(text)]))
@@ -115,7 +113,10 @@ export function useRuns() {
         },
     });
 
-    const readRoster = async (): Promise<readonly AgentSummary[]> => AgentsListSchema.parse(await api.sandbox.json(`/agents`)).agents;
+    const runsQuery = runsRead.query;
+    const runsError = failureOf(runsRead);
+
+    const readRoster = async (): Promise<readonly AgentSummary[]> => (await api.sandbox.rpc.agents.list()).agents;
 
     // The fleet roster, polled only while some run has work in flight; GET /agents is the whole fleet, the per-run join
     // happens below.
@@ -217,10 +218,10 @@ export function useRuns() {
 
     // One run's artifacts, read only for the run being looked at, so a workspace with fifty runs costs nothing to
     // browse until one is opened; re-read on the same interval as the roster while live.
-    const useRunOutcomes = (runId: Ref<string | undefined>) =>
-        useQuery({
+    const useRunOutcomes = (runId: Ref<string | undefined>) => {
+        const read = api.sandbox.query({
             queryKey: computed(() => api.sandbox.key(`acceptance`, `outcomes`, runId.value ?? ``)),
-            enabled: computed(() => api.sandbox.reachable() && runId.value !== undefined),
+            enabled: () => runId.value !== undefined,
             refetchInterval: () => (runs.value.find((run) => run.manifest.runId === runId.value)?.running === true ? POLL_MS : false),
             queryFn: async (): Promise<Record<string, StoryOutcome>> => {
                 const id = runId.value;
@@ -248,6 +249,8 @@ export function useRuns() {
                 return Object.fromEntries(outcomes);
             },
         });
+        return { outcomes: computed(() => read.query.data.value ?? {}), error: failureOf(read), loaded: computed(() => settled(read.loaded.value)) };
+    };
 
     const post = async (path: string, body: object): Promise<void> => {
         await api.sandbox.json(path, { method: `POST`, headers: { "content-type": `application/json` }, body: JSON.stringify(body) });
@@ -427,14 +430,14 @@ export function useRuns() {
         verdicts: computed<Readonly<Record<string, Readonly<Record<string, Verdict>>>>>(() => verdictsQuery.data.value ?? {}),
         error: computed(
             () =>
-                runsQuery.error.value?.message ??
+                runsError.value ??
                 agentsQuery.error.value?.message ??
                 browsersQuery.error.value?.message ??
                 verdictsQuery.error.value?.message,
         ),
-        // isPending, not isLoading: true even while `enabled` still gates the fetch on the sandbox handshake, so that window
-        // reads as loading rather than as "nothing has been tested yet".
-        isPending: runsQuery.isPending,
+        // Waiting too while the sandbox handshake still holds the read, so that window reads as loading rather than as
+        // "nothing has been tested yet".
+        loaded: computed(() => settled(runsRead.loaded.value)),
         // A run is being started, here or in another window; Run waits for it.
         starting,
         start,

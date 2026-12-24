@@ -2,24 +2,30 @@ import type { IntenticApi } from "@intentic/extension-api";
 import { WorkspaceChildrenSchema, WorkspaceFileSchema, type WorkspaceTreeEntry } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
 import { afterEach, describe, expect, it } from "vitest";
-import { createApp, effectScope, nextTick } from "vue";
+import { createApp, effectScope, nextTick, ref } from "vue";
 import { bindHost } from "./host";
+import { hostQuery } from "./hostQuery.testing";
 import { useStories } from "./useStories";
 
 // Pins that vue-query's useQuery subscribes synchronously, so queryFn runs before the rest of the composable body is
 // evaluated; a helper declared below the query TDZs at runtime despite typechecking.
 
-const routes = (json: Readonly<Record<string, unknown>>): IntenticApi =>
-    ({
+const routes = (json: Readonly<Record<string, unknown>>): IntenticApi => {
+    const answer = async (path: string) => {
+        const hit = json[path];
+        if (hit === undefined) {
+            throw new Error(`404 ${path}`);
+        }
+        return hit;
+    };
+    return {
         sandbox: {
             key: (...parts: readonly string[]) => [`sandbox`, ...parts],
             reachable: () => true,
-            json: async (path: string) => {
-                const hit = json[path];
-                if (hit === undefined) {
-                    throw new Error(`404 ${path}`);
-                }
-                return hit;
+            query: hostQuery,
+            json: answer,
+            rpc: {
+                workspace: { children: async ({ path }: { path: string }) => await answer(`/workspace/children?path=${encodeURIComponent(path)}`) },
             },
             request: async () => new Response(),
             origin: () => undefined,
@@ -48,7 +54,8 @@ const routes = (json: Readonly<Record<string, unknown>>): IntenticApi =>
                 return answer?.present === true ? answer.content : undefined;
             },
         },
-    }) as unknown as IntenticApi;
+    } as unknown as IntenticApi;
+};
 
 // Fixtures parse through the same schemas the readers use, so a missing field fails here, not silently.
 const children = (path: string, entries: readonly WorkspaceTreeEntry[]) =>
@@ -59,23 +66,25 @@ const file = (path: string, content: string) =>
         WorkspaceFileSchema.parse({ present: true, path, content, size: content.length, offset: 0, bytes: content.length, shared: true }),
     ] as const;
 
-// Runs the composable inside an app context and effect scope, like the view does; waits for `isPending` to go false
+// Runs the composable inside an app context and effect scope, like the view does; waits for the read to settle
 // rather than a fixed tick count.
-const run = async (api: IntenticApi): Promise<ReturnType<typeof useStories>> => {
+const run = async (api: IntenticApi): Promise<ReturnType<typeof useStories>> => await runWith(api, useStories);
+
+const runWith = async <T extends Pick<ReturnType<typeof useStories>, "loaded">>(api: IntenticApi, setup: () => T): Promise<T> => {
     bindHost(api);
     const app = createApp({});
     app.use(VueQueryPlugin, { queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }) });
     const scope = effectScope();
-    const result = scope.run(() => app.runWithContext(useStories));
+    const result = scope.run(() => app.runWithContext(setup));
     if (result === undefined) {
         throw new Error(`the composable returned nothing`);
     }
     scopes.push(scope);
-    for (let tick = 0; tick < 100 && result.isPending.value; tick += 1) {
+    for (let tick = 0; tick < 100 && result.loaded.value.state === `waiting`; tick += 1) {
         await nextTick();
         await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    expect(result.isPending.value, `the query never settled`).toBe(false);
+    expect(result.loaded.value.state, `the query never settled`).not.toBe(`waiting`);
     return result;
 };
 
@@ -114,5 +123,41 @@ describe(`useStories`, () => {
 
         expect(error.value).toContain(`404 /workspace/children`);
         expect(stories.value).toEqual([]);
+    });
+
+    // Its row drew the placeholder for good: nothing ever read a file past the bound.
+    it(`reads a story past the prefetch bound once it is opened, and only then`, async () => {
+        const at = (index: number) => `app/docs/user-stories/${String(index).padStart(3, `0`)}-story.md`;
+        const all = Array.from({ length: 202 }, (_, index) => at(index));
+        const api = routes(
+            Object.fromEntries([
+                children(`app/docs/user-stories`, all.map((path) => ({ name: path.split(`/`).pop() ?? path, path, type: `file` }))),
+                ...all.map((path) => file(path, `# Story in ${path}\n`)),
+            ]),
+        );
+        const reads: string[] = [];
+        const { file: answer } = api.workspace;
+        api.workspace.file = async (path) => {
+            reads.push(path);
+            return await answer(path);
+        };
+        const opened = ref<string | undefined>(at(0));
+        const { unread, open } = await runWith(api, () => {
+            const state = useStories();
+            return { ...state, open: state.useStoryText(() => opened.value) };
+        });
+        expect(unread.value).toBe(2);
+        expect(open.text.value).toBe(`# Story in ${at(0)}\n`);
+        expect(reads).not.toContain(at(201));
+
+        opened.value = at(201);
+        for (let tick = 0; tick < 100 && open.text.value === undefined; tick += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(open.text.value).toBe(`# Story in ${at(201)}\n`);
+        expect(open.error.value).toBeUndefined();
+        expect(reads.filter((path) => path === at(201))).toEqual([at(201)]);
+        expect(reads).not.toContain(at(200));
     });
 });

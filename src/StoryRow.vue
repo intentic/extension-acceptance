@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { errorMessage } from "@intentic/base/errors";
+import { useLoaded } from "@intentic/extension-api";
 import {
+    Await,
     Button,
     Checkbox,
     DisclosureRow,
@@ -8,13 +10,11 @@ import {
     MarkdownDocument,
     Notice,
     noticeOf,
-    SkeletonSnapshot,
     StatusBadge,
     type StatusVariant,
-    vSkeletonSource,
 } from "@intentic/extension-ui";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { criteriaOf, type Story } from "./stories";
+import { criteriaOf, newStoryCaret, type Story } from "./stories";
 
 // The row is the editor, not a modal: expand in place, save as you type, no Save/Cancel, since the file in the repo is
 // the story. Edited as raw markdown on <MarkdownDocument>, not a form of parsed parts, which silently dropped anything
@@ -54,21 +54,28 @@ const written = ref(``);
 // Whether the file's text has actually arrived; the document doesn't render until it has, or the caret lands wrong and
 // a non-empty file flashes blank.
 const loaded = ref(false);
+// The same, as the drawer's wait. Kept out of the list's own (`join`), which is ready with its rows, not with their text.
+const drawer = useLoaded(
+    () => ({ data: loaded.value ? true : undefined, error: undefined, fetching: expanded && !loaded.value, wanted: expanded }),
+    { join: false },
+);
 const saving = ref(false);
 const failure = ref<string | undefined>(undefined);
 const confirmRemove = ref(false);
-// Per story, since each file is its own length: what the document stands in as while its text is on the way.
-const imprint = computed(() => `acceptance.story:${story.path}`);
+// Per story, since each file is its own length: what the document stands in as while its text is on the way. None for a
+// just-created one: a remembered look (a deleted story's, at the same path) mounts the document covered, and a covered
+// document cannot take the caret.
+const imprint = computed(() => (autofocus === true ? undefined : `acceptance.story:${story.path}`));
 const fileName = computed(() => story.path.split(`/`).pop());
 
 // What the collapsed row counts and the run is graded against, over whichever copy of the file is currently the truth.
 const authored = computed<number>(() => criteriaOf(expanded ? draft.value : content).length);
-// For a brand-new story, the caret goes after the empty bullet newStoryMarkdown ends with (trimmed past the trailing
-// newline); read once, when the surface mounts.
-const caretAt = computed<number | undefined>(() => (autofocus === true ? draft.value.trimEnd().length : undefined));
+// For a brand-new story, the caret goes into the empty bullet newStoryMarkdown ends with; read once, when the surface mounts.
+const caretAt = computed<number | undefined>(() => (autofocus === true ? newStoryCaret(draft.value) : undefined));
 
-// Loads on expand, and again if the text arrives late (the composer's just-created path); never over an edit in
-// progress (`draft !== written`), since this row's own save triggers the refetch that would otherwise land mid-type.
+// Loads on expand, and again if the text arrives late (the composer's just-created path, a story past the list's prefetch
+// bound); never over an edit in progress (`draft !== written`), since this row's own save triggers the refetch that would
+// otherwise land mid-type. An empty file is one that has arrived.
 watch(
     [() => expanded, () => content],
     ([open, text]) => {
@@ -76,14 +83,16 @@ watch(
             return;
         }
         confirmRemove.value = false;
-        const next = text ?? ``;
-        if (draft.value !== written.value || next === written.value) {
+        if (text === undefined || draft.value !== written.value) {
+            return;
+        }
+        loaded.value = true;
+        if (text === written.value) {
             return;
         }
         failure.value = undefined;
-        draft.value = next;
-        written.value = next;
-        loaded.value = next !== ``;
+        draft.value = text;
+        written.value = text;
     },
     { immediate: true },
 );
@@ -157,23 +166,22 @@ onBeforeUnmount(() => (saving.value = false));
                     <!-- The document as it last looked here while its text is on the way, not a sentence in its place; a hand-drawn
                          one (title, prose, the criteria) until it has been seen once. Sized to the document's own minimum height, so
                          the drawer doesn't jump when the text lands. -->
-                    <SkeletonSnapshot v-if="!loaded" :of="imprint" :label="`Reading ${fileName}`">
-                        <div class="flex min-h-64 flex-col py-2" role="status" aria-busy="true" :aria-label="`Reading ${fileName}`">
-                            <span class="skeleton block h-5 w-72 max-w-full" />
-                            <span class="mt-4 flex flex-col gap-2">
-                                <span class="skeleton block h-3 w-full" />
-                                <span class="skeleton block h-3 w-11/12" />
-                                <span class="skeleton block h-3 w-2/3" />
-                            </span>
-                            <span class="skeleton mt-6 block h-4 w-44" />
-                            <span class="mt-3 flex flex-col gap-2">
-                                <span class="skeleton block h-3 w-80 max-w-full" />
-                                <span class="skeleton block h-3 w-64 max-w-full" />
-                            </span>
-                        </div>
-                    </SkeletonSnapshot>
-                    <!-- Wrapped: the imprint is taken of an element of this view's own, not through the kit component's root. -->
-                    <div v-else v-skeleton-source="imprint">
+                    <Await :of="drawer" :imprint="imprint" :label="`Reading ${fileName}`">
+                        <template #fallback>
+                            <div class="flex min-h-64 flex-col py-2" role="status" aria-busy="true" :aria-label="`Reading ${fileName}`">
+                                <span class="skeleton block h-5 w-72 max-w-full" />
+                                <span class="mt-4 flex flex-col gap-2">
+                                    <span class="skeleton block h-3 w-full" />
+                                    <span class="skeleton block h-3 w-11/12" />
+                                    <span class="skeleton block h-3 w-2/3" />
+                                </span>
+                                <span class="skeleton mt-6 block h-4 w-44" />
+                                <span class="mt-3 flex flex-col gap-2">
+                                    <span class="skeleton block h-3 w-80 max-w-full" />
+                                    <span class="skeleton block h-3 w-64 max-w-full" />
+                                </span>
+                            </div>
+                        </template>
                         <MarkdownDocument
                             v-model="draft"
                             editable
@@ -194,7 +202,7 @@ onBeforeUnmount(() => (saving.value = false));
                                 <template v-else>One verdict per criterion, in the order you wrote them. Enter opens the next one.</template>
                             </template>
                         </MarkdownDocument>
-                    </div>
+                    </Await>
 
                     <Notice v-if="failure" :of="noticeOf(failure)" class="mt-4" />
                 </div>

@@ -1,12 +1,12 @@
-import { WorkspaceChildrenSchema, type WorkspaceTreeEntry } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
-import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { useQueryClient } from "@tanstack/vue-query";
 import { computed } from "vue";
 import { host } from "./host";
-import { BRIEF_OVERRIDE, STORIES_DIR, type Story, storiesOf, uniqueOf } from "./stories";
+import { failureOf, settled } from "./reads";
+import { BRIEF_OVERRIDE, STORIES_DIR, type Story, storiesOf, uniqueOf, type WorkspaceEntry } from "./stories";
 
 // All repos' stories, read straight off the workspace.
 // - Every repo with `userStories` is walked in one pass; the repo becomes a field on each story.
-// - Prefetched text is a display cache, not evidence; opening a story re-reads it.
+// - Prefetched text is a display cache, not evidence. A story past its bound is read when it is opened (`useStoryText`).
 // - The walk is bounded to `MAX_DEPTH`; a deep tree stops rather than crawls the repo.
 
 const MAX_DEPTH = 3;
@@ -38,11 +38,10 @@ export function useStories() {
     // Must stay above the query: an enabled query with nothing cached calls `queryFn` synchronously during setup, so
     // declaring these below typechecks but throws `Cannot access 'walk' before initialization` at runtime.
 
-    const children = async (path: string): Promise<WorkspaceTreeEntry[]> =>
-        WorkspaceChildrenSchema.parse(await api.sandbox.json(`/workspace/children?path=${encodeURIComponent(path)}`)).entries;
+    const children = async (path: string): Promise<WorkspaceEntry[]> => (await api.sandbox.rpc.workspace.children({ path })).entries;
     // Breadth-first to `MAX_DEPTH`. A missing or removed directory is an empty level, not an error.
-    const walk = async (root: string): Promise<WorkspaceTreeEntry[]> => {
-        const listed: WorkspaceTreeEntry[] = [];
+    const walk = async (root: string): Promise<WorkspaceEntry[]> => {
+        const listed: WorkspaceEntry[] = [];
         let frontier = [root];
         for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth += 1) {
             const levels = await Promise.all(frontier.map(async (path) => await children(path)));
@@ -53,9 +52,8 @@ export function useStories() {
         return listed;
     };
 
-    const query = useQuery({
+    const storiesRead = api.sandbox.query({
         queryKey: computed(() => [...key.value, repos.value.join(`,`)]),
-        enabled: computed(() => api.sandbox.reachable()),
         queryFn: async (): Promise<StoriesState> => {
             const perRepo = await Promise.all(repos.value.map(async (repo) => ({ repo, entries: await walk(`${repo}/${STORIES_DIR}`) })));
             const files = uniqueOf(perRepo.flatMap(({ repo, entries }) => storiesOf(repo, entries)));
@@ -96,17 +94,40 @@ export function useStories() {
         await invalidate();
     };
 
+    const { query, loaded } = storiesRead;
     const stories = computed<readonly Story[]>(() => query.data.value?.stories ?? []);
+    const contents = computed<Readonly<Record<string, string>>>(() => query.data.value?.contents ?? {});
+
+    // The open story's text: the list's own copy, else (past the prefetch bound) the file, read now that it is asked for.
+    // Under the list's key, so a save reads it again with the list.
+    const useStoryText = (opened: () => string | undefined) => {
+        const unlisted = computed(() => {
+            const path = opened();
+            return path !== undefined && contents.value[path] === undefined && stories.value.some((story) => story.path === path) ? path : undefined;
+        });
+        const read = api.sandbox.query({
+            queryKey: computed(() => [...key.value, `text`, unlisted.value ?? ``]),
+            // Null for a file gone since the list was read, which that read's next pass drops.
+            queryFn: async () => (unlisted.value === undefined ? null : ((await api.workspace.file(unlisted.value)) ?? null)),
+            enabled: () => unlisted.value !== undefined,
+        });
+        return {
+            text: computed<string | undefined>(() => contents.value[opened() ?? ``] ?? (unlisted.value === undefined ? undefined : (read.query.data.value ?? undefined))),
+            error: failureOf(read),
+        };
+    };
+
     return {
         repos,
         stories,
-        contents: computed<Readonly<Record<string, string>>>(() => query.data.value?.contents ?? {}),
+        contents,
+        useStoryText,
         notes: computed<Readonly<Record<string, string>>>(() => query.data.value?.notes ?? {}),
         unread: computed<number>(() => query.data.value?.unread ?? 0),
-        error: computed(() => query.error.value?.message),
-        // isPending, not isLoading: true even while `enabled` still gates the fetch on the sandbox handshake, so that window
-        // reads as loading rather than as repositories with no stories.
-        isPending: query.isPending,
+        error: failureOf(storiesRead),
+        // Waiting too while the sandbox handshake still holds the read, so that window reads as loading rather than as
+        // repositories with no stories.
+        loaded: computed(() => settled(loaded.value)),
         refresh: invalidate,
         save,
         remove,

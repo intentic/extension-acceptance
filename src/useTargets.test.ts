@@ -36,12 +36,7 @@ const hostFor = (panels: readonly PanelSummary[]): IntenticApi =>
         sandbox: {
             key: (...parts: readonly string[]) => [`sandbox`, ...parts],
             reachable: () => true,
-            json: async (path: string) => {
-                if (path !== `/panels`) {
-                    throw new Error(`404 ${path}`);
-                }
-                return PanelsListSchema.parse({ panels });
-            },
+            rpc: { panels: { list: async () => PanelsListSchema.parse({ panels }) } },
             request: async () => new Response(),
             origin: () => undefined,
         },

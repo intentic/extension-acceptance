@@ -1,4 +1,3 @@
-import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import type { IntenticApi, ViewBadge } from "@intentic/extension-api";
 import { sandboxLedger, sandboxPoll } from "@intentic/extension-api";
 import { host } from "./host";
@@ -27,7 +26,7 @@ export const acknowledgement = (findings: readonly AcceptanceFinding[]): Record<
     Object.fromEntries(findings.map((finding) => [findingKey(finding), finding.verdict]));
 
 const findings = async (api: IntenticApi): Promise<AcceptanceFinding[]> => {
-    const listing = WorkspaceChildrenSchema.parse(await api.sandbox.json(`/workspace/children?path=${encodeURIComponent(RUNS_DIR)}`));
+    const listing = await api.sandbox.rpc.workspace.children({ path: RUNS_DIR });
     const dirs = listing.entries
         .filter((entry) => entry.type === `dir`)
         .map((entry) => entry.path)

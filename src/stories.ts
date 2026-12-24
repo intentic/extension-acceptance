@@ -1,4 +1,4 @@
-import type { WorkspaceTreeEntry } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
+import type { IntenticApi } from "@intentic/extension-api";
 
 // A repo's user stories, read from docs/user-stories: one file is one story, one session, one report, never split by
 // section, since a walkthrough's setup and state live in the whole file. Subdirectories are groups, shown one level
@@ -26,7 +26,10 @@ export interface Story {
     readonly group: string;
 }
 
-const isStoryFile = (entry: WorkspaceTreeEntry): boolean =>
+/** One file or folder of the workspace, as the daemon lists it. */
+export type WorkspaceEntry = Awaited<ReturnType<IntenticApi["sandbox"]["rpc"]["workspace"]["children"]>>["entries"][number];
+
+const isStoryFile = (entry: WorkspaceEntry): boolean =>
     entry.type === `file` && !entry.name.startsWith(`.`) && STORY_EXTENSIONS.some((extension) => entry.name.toLowerCase().endsWith(extension));
 
 const withoutExtension = (name: string): string => name.replace(/\.[^.]+$/, ``);
@@ -69,7 +72,7 @@ export const targetKeyOf = (story: Pick<Story, "repo" | "group">): string => (st
 
 // Folds a workspace listing (already flattened by the caller) into stories; pure, so it's testable without a daemon.
 // Slugs are uniqued with `-2`, `-3`, within one repo; uniqueOf below settles cross-repo collisions.
-export const storiesOf = (repo: string, entries: readonly WorkspaceTreeEntry[], titles: Readonly<Record<string, string>> = {}): Story[] => {
+export const storiesOf = (repo: string, entries: readonly WorkspaceEntry[], titles: Readonly<Record<string, string>> = {}): Story[] => {
     const prefix = `${repo}/${STORIES_DIR}/`;
     const taken = new Map<string, number>();
     return entries
@@ -134,6 +137,9 @@ export const criteriaOf = (content: string | undefined): string[] => {
 // assemble-from-parts editor is gone (StoryRow edits the raw file); this keeps only what was always also minting a
 // file.
 export const newStoryMarkdown = (title: string): string => `# ${title.trim()}\n\n${CRITERIA_HEADING}\n\n- \n`;
+
+// Where the caret goes in one, as an offset: on its last line, after the bullet's space, which is what makes it a bullet.
+export const newStoryCaret = (markdown: string): number => markdown.replace(/\n+$/u, ``).length;
 
 // Where a newly authored story lands: the slug becomes the filename, the group its subdirectory ("" for the top level).
 export const storyPath = (repo: string, group: string, slug: string): string => `${repo}/${STORIES_DIR}/${group === `` ? `` : `${group}/`}${slug}.md`;

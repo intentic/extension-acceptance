@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import type { Loaded } from "@intentic/extension-api";
 import {
     appLink,
+    Await,
     Button,
     Card,
     DisclosureRow,
@@ -10,11 +12,9 @@ import {
     Notice,
     type NoticeModel,
     noticeOf,
-    SkeletonSnapshot,
     StatusBadge,
     timeAgo,
     type StatusVariant,
-    vSkeletonSource,
 } from "@intentic/extension-ui";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { host } from "./host";
@@ -26,12 +26,13 @@ import { launchFailureOf, type LiveBrowser, RUN_STOP, type RunRow, STORY, type S
 // Screenshots, referenced relatively in the report markdown, resolve to authenticated object URLs after sanitizing, one
 // open story at a time.
 
-const { run, outcomes, browsers, loading, stop, retry } = defineProps<{
+const { run, outcomes, browsers, read, stop, retry } = defineProps<{
     run: RunRow;
     outcomes: Readonly<Record<string, StoryOutcome>>;
     // Live browsers by conversationId; see useRuns.
     browsers: Readonly<Record<string, LiveBrowser>>;
-    loading: boolean;
+    // The read `outcomes` comes from: what an open story waits on.
+    read: Loaded<unknown>;
     // Ends one story's session, or with no slug every one of the run's, so a fan-out of unattended sessions can be stopped
     // from the surface that started it.
     stop: (runId: string, slug?: string) => Promise<void>;
@@ -97,7 +98,7 @@ const verdictBadge = (slug: string): { readonly label: string; readonly variant:
         return { label: `not started`, variant: `danger` };
     }
     if (agent === undefined) {
-        return { label: loading ? `…` : `no session`, variant: `neutral` };
+        return { label: read.state === `waiting` ? `…` : `no session`, variant: `neutral` };
     }
     return { label: agent.status, variant: `neutral` };
 };
@@ -317,17 +318,16 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
                 <template #below>
                     <!-- Read from the run's files, not known yet: the drawer as it last looked here, hand-drawn report lines until it
                          has been seen once, rather than "No report was written", which would be a wrong answer, not a pending one. -->
-                    <SkeletonSnapshot v-if="loading" :of="imprintOf(story.slug)" label="Reading the report">
-                        <div class="flex max-w-read flex-col gap-2 py-2" role="status" aria-busy="true" aria-label="Reading the report">
-                            <span class="skeleton block h-3 w-full" />
-                            <span class="skeleton block h-3 w-11/12" />
-                            <span class="skeleton block h-3 w-3/4" />
-                            <span class="skeleton mt-4 block h-3 w-64 max-w-full" />
-                            <span class="skeleton block h-3 w-56 max-w-full" />
-                        </div>
-                    </SkeletonSnapshot>
-                    <!-- One element for the whole drawer, report or note and the criteria under it, so its imprint is all of it. -->
-                    <div v-else v-skeleton-source="imprintOf(story.slug)">
+                    <Await :of="read" :imprint="imprintOf(story.slug)" label="Reading the report">
+                        <template #fallback>
+                            <div class="flex max-w-read flex-col gap-2 py-2" role="status" aria-busy="true" aria-label="Reading the report">
+                                <span class="skeleton block h-3 w-full" />
+                                <span class="skeleton block h-3 w-11/12" />
+                                <span class="skeleton block h-3 w-3/4" />
+                                <span class="skeleton mt-4 block h-3 w-64 max-w-full" />
+                                <span class="skeleton block h-3 w-56 max-w-full" />
+                            </div>
+                        </template>
                         <!-- The report is the artifact; everything else on this row summarizes it. -->
                         <!-- Report prose stays within the shared reading width. -->
                         <div
@@ -363,7 +363,7 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
                                         criterion.verdict === `pass` ? `check-circle` : criterion.verdict === `fail` ? `exclamation-circle` : `circle`
                                     "
                                     :class="[
-                                        'mt-1 shrink-0',
+                                        'shrink-0',
                                         criterion.verdict === `pass` ? `text-success` : criterion.verdict === `fail` ? `text-danger` : `text-subtle`,
                                     ]"
                                 />
@@ -373,7 +373,7 @@ const addresses = computed(() => Object.entries(run.manifest.targets).map(([key,
                                 </span>
                             </li>
                         </ul>
-                    </div>
+                    </Await>
                 </template>
             </DisclosureRow>
         </div>
